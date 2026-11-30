@@ -335,3 +335,90 @@ export function classText(cls, courseTitle = '') {
   const intent = cls.intent === 'project' ? 'Proyecto' : 'Ver'
   return `${weekdayLabel(cls.weekday, 'long')} ${classRange(cls)}\n${courseTitle || cls.course} · ${intent}`
 }
+
+// ---------------------------------------------------------------------------
+// Hoy and alerts. Classes repeat every week on local wall-clock time.
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+function startOfDay(at) {
+  const date = new Date(at)
+  date.setHours(0, 0, 0, 0)
+  return date
+}
+
+/** The class on the day of `day` (a Date), or null when the class is on another weekday. */
+export function occurrenceOn(cls, day) {
+  const base = startOfDay(day)
+  if (weekdayOf(base) !== cls.weekday) return null
+  const start = new Date(base)
+  start.setMinutes(minutesOf(cls.start))
+  const end = new Date(base)
+  end.setMinutes(minutesOf(cls.start) + (Number(cls.minutes) || 0))
+  return { cls, start, end, dateKey: dateKey(base) }
+}
+
+/** 'YYYY-MM-DD' in local time. */
+export function dateKey(at) {
+  const date = new Date(at)
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+/** Every occurrence that starts on a day from `fromDay` to `toDay`, in time order. */
+export function occurrencesBetween(classes, fromDay, toDay) {
+  const list = []
+  const last = startOfDay(toDay).getTime()
+  // Step by calendar date, not by 24 h, so a daylight-saving day is still one day.
+  for (const day = startOfDay(fromDay); day.getTime() <= last; day.setDate(day.getDate() + 1)) {
+    for (const cls of classes || []) {
+      const found = occurrenceOn(cls, day)
+      if (found) list.push(found)
+    }
+  }
+  return list.sort((a, b) => a.start - b.start || String(a.cls.id).localeCompare(String(b.cls.id)))
+}
+
+/**
+ * The class happening now, and the next one to start within a week.
+ * `current` is the one that started last when two overlap.
+ */
+export function nowAndNext(classes, now = new Date()) {
+  const at = new Date(now).getTime()
+  const list = occurrencesBetween(classes, now, new Date(at + 7 * DAY_MS))
+  const running = list.filter((item) => item.start.getTime() <= at && at < item.end.getTime())
+  const current = running.length ? running[running.length - 1] : null
+  const next = list.find((item) => item.start.getTime() > at) || null
+  return { current, next }
+}
+
+/**
+ * Alerts that fell due after `fromMs` and up to `toMs`: each class alerts `alertMin` minutes
+ * before it starts. One that is due but whose class already ended is dropped, so waking the
+ * computer after a class never announces it. `key` is unique per class and date.
+ */
+export function dueAlerts(classes, fromMs, toMs) {
+  if (!(toMs > fromMs)) return []
+  const list = occurrencesBetween(classes, new Date(fromMs - DAY_MS), new Date(toMs + DAY_MS))
+  return list
+    .filter((item) => {
+      const alertAt = item.start.getTime() - (Number(item.cls.alertMin) || 0) * 60_000
+      return alertAt > fromMs && alertAt <= toMs && toMs < item.end.getTime()
+    })
+    .map((item) => ({ ...item, key: `${item.cls.id}@${item.dateKey}` }))
+}
+
+/** 'en 2 h 10 min', 'en 5 min', 'ahora'. */
+export function startsIn(start, now = new Date()) {
+  const minutes = Math.ceil((new Date(start).getTime() - new Date(now).getTime()) / 60_000)
+  if (minutes <= 0) return 'ahora'
+  return `en ${formatDuration(minutes)}`
+}
+
+/** 'Hoy', 'Mañana', or the weekday name, for the day of `start`. */
+export function dayWord(start, now = new Date()) {
+  const diff = Math.round((startOfDay(start) - startOfDay(now)) / DAY_MS)
+  if (diff === 0) return 'Hoy'
+  if (diff === 1) return 'Mañana'
+  return weekdayLabel(weekdayOf(new Date(start)), 'long')
+}

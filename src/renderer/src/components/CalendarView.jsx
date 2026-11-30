@@ -5,7 +5,15 @@ import AppHeader from './AppHeader'
 import { useCoverImage } from './CourseCard'
 import { statusLabel } from './ProjectPanel'
 import { cn } from '../ui/cn'
-import { btnCompact, btnGhost, chip, eyebrow, menuDivider, menuItem } from '../ui/classes'
+import {
+  btnCompact,
+  btnGhost,
+  btnPrimary,
+  chip,
+  eyebrow,
+  menuDivider,
+  menuItem
+} from '../ui/classes'
 import { courseMissingMessage } from '../utils/courseMissing'
 import {
   DAY_MIN,
@@ -24,7 +32,10 @@ import {
   timeOf,
   weekdayOf,
   weeklyLabel,
-  weeklyMinutes
+  weeklyMinutes,
+  dayWord,
+  nowAndNext,
+  startsIn
 } from '../../../shared/calendarClasses.js'
 
 const HOUR_PX = 44
@@ -373,6 +384,82 @@ function ClassMenu({
   )
 }
 
+function clockOf(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = String(total % 60).padStart(2, '0')
+  return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`
+}
+
+/** The class happening now, or the next one, with the button that starts it. */
+function HoyCard({ item, isNow, course, projects, now, onOpen }) {
+  const { cls, start, end } = item
+  const isProject = cls.intent === 'project'
+  const { project } = resolveClassProject(cls, projects)
+  const learning = course?.learning || {}
+
+  let detail
+  if (isProject) {
+    detail = project
+      ? `Proyecto · ${project.title} · ${statusLabel(project.status)}`
+      : 'Proyecto · ninguno en curso'
+  } else if (learning.lastLessonTitle) {
+    const at = Number(learning.lastPositionSec) > 0 ? ` · ${clockOf(learning.lastPositionSec)}` : ''
+    detail = `Donde lo dejaste: ${learning.lastLessonTitle}${at}`
+  } else {
+    detail = 'Ver · empieza desde la primera lección'
+  }
+  const brief = isProject
+    ? String(project?.notes || '')
+        .split('\n')[0]
+        .trim()
+    : ''
+  const left = Math.max(0, Math.ceil((end.getTime() - now) / 60_000))
+  const when = isNow
+    ? `${classRange(cls)} · quedan ${formatDuration(left)}`
+    : `${dayWord(start, now)} ${cls.start} · ${startsIn(start, now)}`
+
+  return (
+    <section
+      className={cn(
+        'flex shrink-0 items-center gap-4 border-b border-ink/8 px-5 py-3',
+        isNow ? 'bg-coral-soft/60' : 'bg-surface-muted'
+      )}
+      aria-label="Hoy"
+    >
+      <span
+        className={cn(
+          'grid size-9 shrink-0 place-items-center rounded-full',
+          isProject ? 'bg-coral-soft text-coral' : 'bg-teal-tint text-teal'
+        )}
+        aria-hidden="true"
+      >
+        {isProject ? <KanbanSquare className="size-4" /> : <PlayCircle className="size-4" />}
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className={cn(eyebrow, 'm-0', isNow && 'text-coral-deep')}>
+          {isNow ? 'Ahora' : 'Siguiente'} · {when}
+        </p>
+        <p className="m-0 truncate text-base font-semibold text-ink">
+          {course?.title || cls.course}
+        </p>
+        <p className="m-0 truncate text-sm text-ink-soft">
+          {detail}
+          {brief ? ` — ${brief}` : ''}
+        </p>
+      </div>
+      <button
+        type="button"
+        className={cn(isNow ? btnPrimary : btnGhost, 'shrink-0')}
+        onClick={() => onOpen(cls)}
+      >
+        {isProject ? 'Abrir proyecto' : isNow ? 'Seguir' : 'Empezar ahora'}
+      </button>
+    </section>
+  )
+}
+
 function CalendarView({ courses, onNavigate, onOpenCourse }) {
   const [classes, setClasses] = useState([])
   const [projects, setProjects] = useState([])
@@ -447,6 +534,14 @@ function CalendarView({ courses, onNavigate, onOpenCourse }) {
     [classes]
   )
   const overlaps = useMemo(() => overlappingIds(classes), [classes])
+
+  // Hoy only counts classes it can open: the course is here and still En curso.
+  const hoy = useMemo(() => {
+    const usable = classes.filter((cls) => courseByKey.get(cls.course)?.isInProcess)
+    const at = new Date()
+    at.setHours(Math.floor(now.minute / 60), now.minute % 60, at.getSeconds(), 0)
+    return { ...nowAndNext(usable, at), at: at.getTime() }
+  }, [classes, courseByKey, now])
 
   const lanesByDay = useMemo(() => {
     const map = new Map()
@@ -795,6 +890,16 @@ function CalendarView({ courses, onNavigate, onOpenCourse }) {
         </aside>
 
         <main className="flex min-w-0 flex-1 flex-col">
+          {hoy.current || hoy.next ? (
+            <HoyCard
+              item={hoy.current || hoy.next}
+              isNow={Boolean(hoy.current)}
+              course={courseByKey.get((hoy.current || hoy.next).cls.course)}
+              projects={projects}
+              now={hoy.at}
+              onOpen={openClass}
+            />
+          ) : null}
           <div className="flex shrink-0 overflow-y-hidden border-b border-ink/8 bg-surface-muted pl-14 [scrollbar-gutter:stable]">
             {WEEKDAYS.map(({ day, short, long }) => (
               <div

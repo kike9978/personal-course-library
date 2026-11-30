@@ -202,6 +202,7 @@ Not in this phase: dates, pacing, attendance, Hoy, month view, notifications, Go
 
 - **Hoy** at the top of Calendario: the class happening now, or the next one. *Ahora: Blender · donde lo dejaste: Modelado 03 (parte 2) · 12:04*, or for a Proyecto block *Ahora: Proyecto Donut · En curso · última nota: «subdividir el borde»*. The button opens the course room or the project panel.
 - **Notification** at class start (Electron `Notification`, at `alertMin`). Choosing it opens Hoy. Only while the app is running; the phone gets alerts in Phase 5.
+- Where the system has no notification service (Linux under WSL), the alert shows inside the app with **Abrir**, and the taskbar icon flashes.
 - Optional: start with Calendario when the app opens during a class.
 
 **Done when** the app open at 18:50 notifies at 18:50 for a 19:00 class with a 10-minute alert, and the notification opens the course at its saved position.

@@ -79,6 +79,16 @@ const api = {
   listCalendarClasses: () => ipcRenderer.invoke('list-calendar-classes'),
   upsertCalendarClass: (payload) => ipcRenderer.invoke('upsert-calendar-class', payload || {}),
   deleteCalendarClass: (id) => ipcRenderer.invoke('delete-calendar-class', id),
+  onCalendarAlert: (callback) => {
+    const listener = (_event, data) => callback(data)
+    ipcRenderer.on('calendar-alert', listener)
+    return () => ipcRenderer.removeListener('calendar-alert', listener)
+  },
+  onCalendarOpen: (callback) => {
+    const listener = (_event, data) => callback(data)
+    ipcRenderer.on('calendar-open', listener)
+    return () => ipcRenderer.removeListener('calendar-open', listener)
+  },
   onCalendarChanged: (callback) => {
     const listener = (_event, data) => callback(data)
     ipcRenderer.on('calendar-changed', listener)

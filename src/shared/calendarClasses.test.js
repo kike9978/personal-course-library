@@ -2,6 +2,11 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
   classFromBody,
+  dayWord,
+  dueAlerts,
+  nowAndNext,
+  occurrencesBetween,
+  startsIn,
   classWire,
   dayLanes,
   formatDuration,
@@ -166,5 +171,62 @@ describe('Notion wire', () => {
   it('rejects a body that is not a class', () => {
     assert.equal(classFromBody('{"items":[]}'), null)
     assert.equal(classFromBody('nope'), null)
+  })
+})
+
+describe('Hoy and alerts', () => {
+  // Monday 30 Nov 2026, local time.
+  const at = (day, hh, mm = 0) => new Date(2026, 10, 30 + day, hh, mm)
+  const wed = normalizeClass({ ...base, id: 'wed', weekday: 3, start: '19:00', minutes: 90 })
+  const mon = normalizeClass({ ...base, id: 'mon', weekday: 1, start: '08:00', minutes: 60 })
+
+  it('finds the class running now and the next one', () => {
+    const during = nowAndNext([wed, mon], at(0, 8, 30))
+    assert.equal(during.current.cls.id, 'mon')
+    assert.equal(during.next.cls.id, 'wed')
+    const after = nowAndNext([wed, mon], at(2, 21))
+    assert.equal(after.current, null)
+    assert.equal(after.next.cls.id, 'mon')
+    assert.equal(after.next.start.getDate(), 7)
+  })
+
+  it('alerts once, alertMin before the start', () => {
+    const due = dueAlerts([wed], at(2, 18, 49).getTime(), at(2, 18, 50).getTime())
+    assert.deepEqual(
+      due.map((item) => item.key),
+      ['wed@2026-12-02']
+    )
+    assert.equal(dueAlerts([wed], at(2, 18, 50).getTime(), at(2, 18, 51).getTime()).length, 0)
+  })
+
+  it('still alerts after a sleep while the class is on, never after it ended', () => {
+    const asleep = at(2, 18).getTime()
+    assert.equal(dueAlerts([wed], asleep, at(2, 19, 30).getTime()).length, 1)
+    assert.equal(dueAlerts([wed], asleep, at(2, 21).getTime()).length, 0)
+  })
+
+  it('names the day and the wait', () => {
+    assert.equal(dayWord(at(2, 19), at(2, 9)), 'Hoy')
+    assert.equal(dayWord(at(3, 19), at(2, 9)), 'Mañana')
+    assert.equal(dayWord(at(5, 19), at(2, 9)), 'Sábado')
+    assert.equal(startsIn(at(2, 19), at(2, 16, 50)), 'en 2 h 10 min')
+    assert.equal(startsIn(at(2, 19), at(2, 19, 5)), 'ahora')
+  })
+})
+
+describe('daylight saving', () => {
+  it('steps one calendar day at a time across a clock change', () => {
+    const all = [1, 2, 3, 4, 5, 6, 7].map((weekday) =>
+      normalizeClass({ ...base, id: `d${weekday}`, weekday, start: '10:00', minutes: 30 })
+    )
+    // Spans the late-March and late-October changes used in many zones.
+    for (const [from, to] of [
+      [new Date(2026, 2, 26), new Date(2026, 3, 2)],
+      [new Date(2026, 9, 22), new Date(2026, 9, 29)]
+    ]) {
+      const list = occurrencesBetween(all, from, to)
+      assert.equal(list.length, 8)
+      assert.equal(new Set(list.map((item) => item.dateKey)).size, 8)
+    }
   })
 })

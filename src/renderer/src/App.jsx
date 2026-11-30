@@ -1303,6 +1303,40 @@ function App() {
     setLibraryStudyMode(null)
   }, [])
 
+  // A class-start notification was clicked: show Calendario, where Hoy has the button to start.
+  useEffect(() => {
+    if (annotationsWindowMode) return undefined
+    return window.api?.onCalendarOpen?.(() => navigateApp('calendar'))
+  }, [annotationsWindowMode, navigateApp])
+
+  // Where the system has no notifications, the class alert shows inside the app.
+  useEffect(() => {
+    if (annotationsWindowMode) return undefined
+    return window.api?.onCalendarAlert?.((alert) => {
+      toast(
+        (t) => (
+          <span className="flex items-center gap-3">
+            <span className="flex flex-col">
+              <strong>{alert.title}</strong>
+              <span className="text-xs text-ink-soft">{alert.body}</span>
+            </span>
+            <button
+              type="button"
+              className={cn(btnGhost, btnCompact)}
+              onClick={() => {
+                toast.dismiss(t.id)
+                navigateApp('calendar')
+              }}
+            >
+              Abrir
+            </button>
+          </span>
+        ),
+        { duration: 5 * 60 * 1000, id: `class-${alert.classId}` }
+      )
+    })
+  }, [annotationsWindowMode, navigateApp])
+
   const openCourseAnnotations = useCallback((coursePath) => {
     setAnnotationsCoursePath(coursePath || '')
     setActiveCoursePath(null)

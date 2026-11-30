@@ -182,6 +182,7 @@ import {
   startNotionDeckPull
 } from './services/notionDecks.js'
 import { canonicalSourceUrl } from '../shared/sources.js'
+import { startClassAlerts } from './services/classAlerts.js'
 import {
   cacheSourceThumbnail,
   checkSourceLink,
@@ -1508,6 +1509,24 @@ app.whenReady().then(() => {
   registerCourseMediaProtocol()
   installSourceViewerGuards()
   registerIpcHandlers()
+  // Calendario: a notification when a class is about to start. Clicking it opens Calendario.
+  startClassAlerts({
+    onOpen: (payload) => {
+      if (focusMainWindow()) {
+        mainWindow.webContents.send('calendar-open', payload)
+        return
+      }
+      createWindow()
+      mainWindow.webContents.once('did-finish-load', () => {
+        mainWindow?.webContents.send('calendar-open', payload)
+      })
+    },
+    onInApp: (payload) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return
+      mainWindow.webContents.send('calendar-alert', payload)
+      if (!mainWindow.isFocused()) mainWindow.flashFrame(true)
+    }
+  })
   // Thumbnails are per computer. Links that came from another one (through Notion) or lost
   // their file get one fetched here, like a first save.
   setTimeout(() => {
