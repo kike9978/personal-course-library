@@ -76,6 +76,14 @@ const api = {
     ipcRenderer.on('source-collections-changed', listener)
     return () => ipcRenderer.removeListener('source-collections-changed', listener)
   },
+  listCalendarClasses: () => ipcRenderer.invoke('list-calendar-classes'),
+  upsertCalendarClass: (payload) => ipcRenderer.invoke('upsert-calendar-class', payload || {}),
+  deleteCalendarClass: (id) => ipcRenderer.invoke('delete-calendar-class', id),
+  onCalendarChanged: (callback) => {
+    const listener = (_event, data) => callback(data)
+    ipcRenderer.on('calendar-changed', listener)
+    return () => ipcRenderer.removeListener('calendar-changed', listener)
+  },
   readSourceCopy: (id) => ipcRenderer.invoke('read-source-copy', id),
   deleteSourceCopy: (id) => ipcRenderer.invoke('delete-source-copy', id),
   instagramSessionStatus: () => ipcRenderer.invoke('instagram-session-status'),
@@ -189,6 +197,10 @@ const api = {
     ipcRenderer.invoke('resolve-notion-collection-conflict', { collectionId, choice }),
   resolveNotionCollectionDelete: (collectionId, choice) =>
     ipcRenderer.invoke('resolve-notion-collection-delete', { collectionId, choice }),
+  resolveNotionClassConflict: (classId, choice) =>
+    ipcRenderer.invoke('resolve-notion-class-conflict', { classId, choice }),
+  resolveNotionClassDelete: (classId, choice) =>
+    ipcRenderer.invoke('resolve-notion-class-delete', { classId, choice }),
   resolveNotionSourceConflict: (sourceId, choice) =>
     ipcRenderer.invoke('resolve-notion-source-conflict', { sourceId, choice }),
   resolveNotionSourceDelete: (sourceId, choice) =>

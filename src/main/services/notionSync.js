@@ -34,6 +34,11 @@ import {
   readSourceCollectionList,
   restoreSourceCollection,
   writeSourceCollectionNotion,
+  readCalendarClass,
+  readCalendarClassList,
+  restoreCalendarClass,
+  writeCalendarClassNotion,
+  deleteCalendarClass,
   restoreSource,
   writeSourceNotion,
   upsertTopic,
@@ -94,6 +99,12 @@ import {
   SOURCES_COURSE_KEY,
   wireHash
 } from '../../shared/notionSync.js'
+import {
+  CALENDAR_COURSE_KEY,
+  classFromBody,
+  classText,
+  classWire
+} from '../../shared/calendarClasses.js'
 import { canonicalSourceUrl } from '../../shared/sources.js'
 import { resolveSourceMeta } from './sourceMeta.js'
 import { ensureSourceThumbnail } from './sourceThumbs.js'
@@ -158,6 +169,7 @@ let hooks = {
   notifyProjects() {},
   notifySources() {},
   notifyCollections() {},
+  notifyCalendar() {},
   notifyCourse() {},
   notifyStatus() {},
   isActive() {
@@ -178,6 +190,7 @@ function emptySyncState() {
     projectTombstones: [],
     sourceTombstones: [],
     collectionTombstones: [],
+    classTombstones: [],
     drawingShare: '',
     drawingsAsJson: false,
     imagesQueued: false,
@@ -201,6 +214,7 @@ function readState() {
       collectionTombstones: Array.isArray(data.collectionTombstones)
         ? data.collectionTombstones
         : [],
+      classTombstones: Array.isArray(data.classTombstones) ? data.classTombstones : [],
       drawingShare: ['json', 'image', 'local'].includes(data.drawingShare) ? data.drawingShare : '',
       drawingsAsJson: data.drawingsAsJson === true,
       imagesQueued: data.imagesQueued === true,
@@ -228,6 +242,7 @@ function writeState(state) {
         projectTombstones: state.projectTombstones || [],
         sourceTombstones: state.sourceTombstones || [],
         collectionTombstones: state.collectionTombstones || [],
+        classTombstones: state.classTombstones || [],
         drawingShare: state.drawingShare || '',
         drawingsAsJson: state.drawingsAsJson === true,
         imagesQueued: state.imagesQueued === true,
@@ -497,6 +512,18 @@ function buildConflictLists(config) {
           .filter((source) => source.notion?.conflict)
           .map(sourceConflictView)
       : [],
+    classConflicts: config.enabled
+      ? readCalendarClassList()
+          .filter((item) => item.notion?.conflict)
+          .map(classConflictView)
+      : [],
+    classDeleteConflicts: (readState().classTombstones || [])
+      .filter((item) => item.conflict)
+      .map((item) => ({
+        classId: item.classId,
+        title: classText(item.snapshot).split('\n')[1] || 'Clase',
+        remoteBody: classText(classFromBody(item.conflict.remoteBody))
+      })),
     collectionConflicts: config.enabled
       ? readSourceCollectionList()
           .filter((collection) => collection.notion?.conflict)
@@ -1488,6 +1515,8 @@ async function drain() {
         else if (job.op === 'source-delete') await reconcileSourceDelete(client, job.sourceId)
         else if (job.op === 'source-adopt') await adoptNewNotionSource(client, job)
         else if (job.op === 'collection-upsert') await reconcileCollection(client, job.collectionId)
+        else if (job.op === 'class-upsert') await reconcileClass(client, job.classId)
+        else if (job.op === 'class-delete') await reconcileClassDelete(client, job.classId)
         else if (job.op === 'collection-delete')
           await reconcileCollectionDelete(client, job.collectionId)
         else if (job.op === 'intent-upsert') await reconcileIntent(client)
@@ -1506,10 +1535,12 @@ async function drain() {
         else if (job.op === 'source-upsert') rememberSourceError(job.sourceId, lastError)
         else if (job.op === 'collection-upsert')
           rememberCollectionError(job.collectionId, lastError)
+        else if (job.op === 'class-upsert') rememberClassError(job.classId, lastError)
         else if (
           job.op === 'source-delete' ||
           job.op === 'source-adopt' ||
-          job.op === 'collection-delete'
+          job.op === 'collection-delete' ||
+          job.op === 'class-delete'
         ) {
           // Retried from the queue; nothing to record on a link.
         } else if (
@@ -2270,7 +2301,9 @@ function sameMinuteAsOurWrite(kind, row) {
       ? readSource(row.externalId)
       : kind === 'collection'
         ? readSourceCollection(row.externalId)
-        : null
+        : kind === 'class'
+          ? readCalendarClass(row.externalId)
+          : null
   const syncedAt = Number(record?.notion?.syncedAt || record?.notion?.pulledAt) || 0
   const edited = Date.parse(row.editedAt || '')
   if (!syncedAt || !Number.isFinite(edited) || record?.notion?.conflict) return false
@@ -3020,6 +3053,7 @@ function rowCursorEdited(row) {
   if (kind === 'intent') return readPlaylistIntentRecord()?.notion?.remoteEditedAt || ''
   if (kind === 'source') return readSource(id)?.notion?.remoteEditedAt || ''
   if (kind === 'collection') return readSourceCollection(id)?.notion?.remoteEditedAt || ''
+  if (kind === 'class') return readCalendarClass(id)?.notion?.remoteEditedAt || ''
   return ''
 }
 
@@ -3058,6 +3092,12 @@ function enqueueChangedRow(row) {
     const key = sourceJobKey(id)
     if (saveConflictParked(key) || readSource(id)?.notion?.conflict) return false
     jobs.set(key, { op: 'source-upsert', sourceId: id, attempts: jobs.get(key)?.attempts || 0 })
+    return true
+  }
+  if (kind === 'class') {
+    const key = classJobKey(id)
+    if (saveConflictParked(key) || readCalendarClass(id)?.notion?.conflict) return false
+    jobs.set(key, { op: 'class-upsert', classId: id, attempts: jobs.get(key)?.attempts || 0 })
     return true
   }
   if (kind === 'collection') {
@@ -3252,6 +3292,19 @@ function queueLocalRowDrift() {
       })
     }
   }
+  for (const item of readCalendarClassList()) {
+    if (item.notion?.conflict) continue
+    const key = classJobKey(item.id)
+    if (saveConflictParked(key)) continue
+    if (item.notion?.ackedHash !== classHash(item) || !item.notion?.pageId) {
+      jobs.set(key, { op: 'class-upsert', classId: item.id, attempts: jobs.get(key)?.attempts || 0 })
+    }
+  }
+  for (const tomb of readState().classTombstones || []) {
+    if (tomb.conflict) continue
+    const key = classJobKey(tomb.classId)
+    if (!saveConflictParked(key)) jobs.set(key, { op: 'class-delete', classId: tomb.classId })
+  }
   for (const tomb of readState().collectionTombstones || []) {
     if (tomb.conflict) continue
     const key = collectionJobKey(tomb.collectionId)
@@ -3303,6 +3356,7 @@ function jobIdForRow(row) {
   if (kind === 'intent') return 'intent:playlist-intent'
   if (kind === 'source') return row?.externalId ? sourceJobKey(id) : sourceAdoptKey(row?.pageId)
   if (kind === 'collection') return collectionJobKey(id)
+  if (kind === 'class') return classJobKey(id)
   return ''
 }
 
@@ -3357,6 +3411,29 @@ async function queueGoneProjects(client) {
   }
 }
 
+/** Same as projects: a class deleted on another computer is trashed, and the poll never sees it. */
+async function queueGoneClasses(client) {
+  if (Date.now() - goneClassesCheckedAt < GONE_PROJECTS_CHECK_MS) return
+  const synced = readCalendarClassList().filter(
+    (item) => item.notion?.pageId && !item.notion?.conflict
+  )
+  if (!synced.length) return
+  let live
+  try {
+    live = await client.listKindIds('class')
+  } catch (error) {
+    noteFailure(error)
+    return
+  }
+  goneClassesCheckedAt = Date.now()
+  for (const item of synced) {
+    if (live.has(item.id)) continue
+    const key = classJobKey(item.id)
+    if (jobs.has(key) || saveConflictParked(key)) continue
+    jobs.set(key, { op: 'class-upsert', classId: item.id, attempts: 0 })
+  }
+}
+
   const startedAt = new Date().toISOString()
   const state = readState()
   const watermark = state.pollWatermark || ''
@@ -3404,6 +3481,7 @@ async function queueGoneProjects(client) {
   }
   // The watermark moves every pass; on disk it only saves re-reading a little after a restart.
   await queueGoneProjects(client)
+  await queueGoneClasses(client)
   // Write when the parked rows change, or every few minutes, not on every 15 s pass.
   const parkedChanged = JSON.stringify(parked) !== JSON.stringify(state.parked || [])
   state.pollWatermark = startedAt
@@ -3584,7 +3662,8 @@ const PAGE_ICONS = {
   project: '🎯',
   intent: '✨',
   source: '🔗',
-  collection: '🗃️'
+  collection: '🗃️',
+  class: '📅'
 }
 
 const PLAYLIST_MARKER = 'node:table:playlists'
@@ -4294,6 +4373,7 @@ let pollStateWrittenAt = 0
 
 const GONE_PROJECTS_CHECK_MS = 60 * 1000
 let goneProjectsCheckedAt = 0
+let goneClassesCheckedAt = 0
 function setRemoteWatch(active) {
   if (!active) {
     clearInterval(pollTimer)
@@ -4337,6 +4417,7 @@ export function startNotionSync(nextHooks = {}) {
     notifyProjects: nextHooks.notifyProjects || (() => {}),
     notifySources: nextHooks.notifySources || (() => {}),
     notifyCollections: nextHooks.notifyCollections || (() => {}),
+    notifyCalendar: nextHooks.notifyCalendar || (() => {}),
     notifyCourse: nextHooks.notifyCourse || (() => {}),
     notifyStatus: nextHooks.notifyStatus || (() => {}),
     isActive: nextHooks.isActive || (() => true)
@@ -4649,6 +4730,255 @@ export async function resolveNotionCollectionDelete(collectionId, choice) {
       }
     } else throw new Error('Elección desconocida')
     dropCollectionTombstone(collectionId)
+    publish()
+    return publicStatus()
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Calendario: weekly classes (Kind = class), one page each, under "Calendario".
+// The page title is made from the class, so only the body is compared.
+
+function classJobKey(id) {
+  return `class:${id}`
+}
+
+function classHash(item) {
+  const wire = classWire(item)
+  return wireHash(wire.title, wire.body)
+}
+
+function remoteClassHash(remote) {
+  const parsed = remote ? classFromBody(remote.body) : null
+  return parsed ? classHash(parsed) : null
+}
+
+function classConflictView(item) {
+  const conflict = item.notion?.conflict || {}
+  return {
+    classId: item.id,
+    title: classText(item).split('\n')[1] || 'Clase',
+    localBody: classText(item),
+    remoteBody: classText(classFromBody(conflict.remoteBody)) || conflict.remoteBody || ''
+  }
+}
+
+function rememberClassError(id, message) {
+  const item = readCalendarClass(id)
+  if (!item) return
+  withoutNoteWriteHook(() => writeCalendarClassNotion(id, { ...(item.notion || {}), error: message }))
+}
+
+function applyRemoteClass(id, remote) {
+  const parsed = classFromBody(remote.body)
+  if (!parsed) return false
+  const before = readCalendarClass(id)
+  withoutNoteWriteHook(() =>
+    restoreCalendarClass({
+      ...(before || {}),
+      ...parsed,
+      id,
+      updatedAt: Date.now(),
+      notion: cursorFrom(remote, classHash(parsed), { pulledAt: Date.now() })
+    })
+  )
+  hooks.notifyCalendar()
+  return true
+}
+
+async function pushClass(client, item, remote) {
+  const wire = classWire(item)
+  const page = await client.saveRow({
+    kind: 'class',
+    externalId: item.id,
+    parentExternalId: CALENDAR_COURSE_KEY,
+    courseKey: CALENDAR_COURSE_KEY,
+    title: wire.title,
+    body: wire.body,
+    pageId: remote?.pageId || null,
+    databaseRow: Boolean(remote?.pageId),
+    emoji: PAGE_ICONS.class
+  })
+  if (!page?.pageId) throw new Error('Notion no devolvió la página')
+  withoutNoteWriteHook(() => writeCalendarClassNotion(item.id, cursorFrom(page, classHash(item))))
+}
+
+async function reconcileClass(client, id) {
+  const item = readCalendarClass(id)
+  if (!item) {
+    if ((readState().classTombstones || []).some((tomb) => tomb.classId === id)) return
+    // Made on another computer: adopt it.
+    const remote = await loadKindPage(client, 'class', id, null)
+    if (remote) applyRemoteClass(id, remote)
+    return
+  }
+  if (item.notion?.conflict) return
+  const localHash = classHash(item)
+  const remote = await loadKindPage(client, 'class', id, item.notion?.pageId)
+  // Deleted on another computer: unchanged here since the last sync → remove it here too.
+  if (!remote && item.notion?.pageId && (await client.pageGone(item.notion.pageId))) {
+    if (decideRemoteGone({ localHash, ackedHash: item.notion?.ackedHash }) === 'remove') {
+      withoutNoteWriteHook(() => deleteCalendarClass(id))
+      hooks.notifyCalendar()
+      return
+    }
+  }
+  const remoteHash = remoteClassHash(remote)
+  const action = decideSync({
+    hasRemote: Boolean(remote && remoteHash),
+    localHash,
+    remoteHash,
+    ackedHash: item.notion?.ackedHash || null
+  })
+  if (action === 'pull' && remote) {
+    applyRemoteClass(id, remote)
+    return
+  }
+  if (action === 'conflict' && remote) {
+    withoutNoteWriteHook(() =>
+      writeCalendarClassNotion(id, {
+        pageId: remote.pageId,
+        ackedHash: item.notion?.ackedHash || null,
+        remoteEditedAt: remote.editedAt || null,
+        conflict: {
+          remoteTitle: remote.title || '',
+          remoteBody: remote.body || '',
+          remoteEditedAt: remote.editedAt || null
+        },
+        error: null
+      })
+    )
+    hooks.notifyCalendar()
+    return
+  }
+  if (action === 'relink' && remote) {
+    withoutNoteWriteHook(() => writeCalendarClassNotion(id, cursorFrom(remote, localHash)))
+    return
+  }
+  if (action !== 'create' && action !== 'push') return
+  await pushClass(client, item, remote)
+}
+
+function rememberClassDelete(item) {
+  const state = readState()
+  state.classTombstones = (state.classTombstones || []).filter((tomb) => tomb.classId !== item.id)
+  state.classTombstones.push({
+    classId: item.id,
+    pageId: item.notion?.pageId || null,
+    ackedHash: item.notion?.ackedHash || null,
+    snapshot: { ...item, notion: null },
+    conflict: null
+  })
+  writeState(state)
+}
+
+function dropClassTombstone(classId) {
+  const state = readState()
+  state.classTombstones = (state.classTombstones || []).filter((tomb) => tomb.classId !== classId)
+  writeState(state)
+}
+
+async function reconcileClassDelete(client, classId) {
+  const tomb = (readState().classTombstones || []).find((item) => item.classId === classId)
+  if (!tomb || tomb.conflict) return
+  const remote = tomb.pageId
+    ? await client.readPage(tomb.pageId)
+    : await loadKindPage(client, 'class', classId, null)
+  const action = decideDelete({
+    hasRemote: Boolean(remote),
+    remoteHash: remoteClassHash(remote),
+    ackedHash: tomb.ackedHash
+  })
+  if (action === 'drop') return dropClassTombstone(classId)
+  if (action === 'archive') {
+    await client.archivePage(remote.pageId)
+    return dropClassTombstone(classId)
+  }
+  const state = readState()
+  state.classTombstones = (state.classTombstones || []).map((item) =>
+    item.classId === classId
+      ? {
+          ...item,
+          conflict: {
+            remoteTitle: remote.title || '',
+            remoteBody: remote.body || '',
+            remoteEditedAt: remote.editedAt || null
+          }
+        }
+      : item
+  )
+  writeState(state)
+}
+
+export function enqueueNotionClassUpsert(id) {
+  if (!id || !getNotionConfig().enabled) return
+  const key = classJobKey(id)
+  conflictCooldown.delete(key)
+  const item = readCalendarClass(id)
+  if (!item || item.notion?.conflict) return
+  if (item.notion?.pageId && item.notion.ackedHash === classHash(item)) return
+  jobs.set(key, { op: 'class-upsert', classId: id, attempts: jobs.get(key)?.attempts || 0 })
+  bumpLocalDrift()
+  schedule(1200)
+}
+
+export function enqueueNotionClassDelete(item) {
+  if (!getNotionConfig().enabled || !item?.id) return
+  const key = classJobKey(item.id)
+  rememberClassDelete(item)
+  if (!item.notion?.pageId) {
+    jobs.delete(key)
+    dropClassTombstone(item.id)
+    return
+  }
+  jobs.set(key, { op: 'class-delete', classId: item.id })
+  bumpLocalDrift()
+  schedule(1200)
+}
+
+export async function resolveNotionClassConflict(classId, choice) {
+  if (!getNotionConfig().enabled) throw new Error('La sincronización con Notion está apagada')
+  await flushQueued()
+  const item = readCalendarClass(classId)
+  if (!item?.notion?.conflict) throw new Error('Esa clase no está en conflicto')
+  const client = clientFromConfig()
+  return oneAtATime(async () => {
+    await client.loadSchema()
+    const remote = await loadKindPage(client, 'class', classId, item.notion?.pageId)
+    if (choice === 'local') await pushClass(client, item, remote)
+    else if (choice === 'remote') {
+      if (!remote || !applyRemoteClass(classId, remote)) {
+        throw new Error('La página de Notion ya no es una clase')
+      }
+    } else throw new Error('Elección desconocida')
+    hooks.notifyCalendar()
+    publish()
+    return publicStatus()
+  })
+}
+
+export async function resolveNotionClassDelete(classId, choice) {
+  if (!getNotionConfig().enabled) throw new Error('La sincronización con Notion está apagada')
+  await flushQueued()
+  const tomb = (readState().classTombstones || []).find((item) => item.classId === classId)
+  if (!tomb?.conflict) throw new Error('Ese borrado no está en conflicto')
+  const client = clientFromConfig()
+  return oneAtATime(async () => {
+    await client.loadSchema()
+    const remote = tomb.pageId ? await client.readPage(tomb.pageId) : null
+    if (choice === 'discard') {
+      if (remote) await client.archivePage(tomb.pageId)
+    } else if (choice === 'keep') {
+      const page = remote || {
+        pageId: tomb.pageId,
+        title: tomb.conflict.remoteTitle,
+        body: tomb.conflict.remoteBody,
+        editedAt: tomb.conflict.remoteEditedAt
+      }
+      if (!applyRemoteClass(classId, page)) throw new Error('La página de Notion ya no es una clase')
+    } else throw new Error('Elección desconocida')
+    dropClassTombstone(classId)
+    hooks.notifyCalendar()
     publish()
     return publicStatus()
   })

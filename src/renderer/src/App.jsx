@@ -12,6 +12,7 @@ import LibraryStudyView from './components/LibraryStudyView'
 import AnnotationsPopoutView from './components/AnnotationsPopoutView'
 import ProjectsKanban from './components/ProjectsKanban'
 import CierresFeed from './components/CierresFeed'
+import CalendarView from './components/CalendarView'
 import PlaylistCanvas from './components/PlaylistCanvas'
 import FlashcardsView from './components/FlashcardsView'
 import SourcesView from './components/SourcesView'
@@ -1140,6 +1141,7 @@ function App() {
       setReturnStudy(
         from === 'annotations' ||
           from === 'projects' ||
+          from === 'calendar' ||
           from === 'playlists' ||
           from === 'cierres' ||
           from === 'flashcards'
@@ -1288,6 +1290,7 @@ function App() {
     setAnnotationsCoursePath('')
     if (
       section === 'projects' ||
+      section === 'calendar' ||
       section === 'annotations' ||
       section === 'playlists' ||
       section === 'cierres' ||
@@ -1365,6 +1368,8 @@ function App() {
         <SourcesView onNavigate={navigateApp} openTarget={sourceTarget} />
       ) : libraryStudyMode === 'projects' ? (
         <ProjectsKanban courses={courses} onNavigate={navigateApp} onOpenCourse={openCourse} />
+      ) : libraryStudyMode === 'calendar' ? (
+        <CalendarView courses={courses} onNavigate={navigateApp} onOpenCourse={openCourse} />
       ) : libraryStudyMode === 'cierres' ? (
         <CierresFeed courses={courses} onNavigate={navigateApp} onOpenCourse={openCourse} />
       ) : libraryStudyMode === 'flashcards' ? (
@@ -1406,7 +1411,9 @@ function App() {
               ? 'Anotaciones'
               : returnStudy?.mode === 'cierres'
                 ? 'Cierres'
-                : 'Biblioteca'
+                : returnStudy?.mode === 'calendar'
+                  ? 'Calendario'
+                  : 'Biblioteca'
           }
           onBack={() => {
             const back = returnStudy

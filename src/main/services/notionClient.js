@@ -30,7 +30,8 @@ const KIND_OPTIONS = [
   'project',
   'intent',
   'source',
-  'collection'
+  'collection',
+  'class'
 ]
 // inbox / kept / archived are the states of a saved link (Fuentes).
 const STATUS_OPTIONS = ['todo', 'in_progress', 'paused', 'done', 'inbox', 'kept', 'archived']

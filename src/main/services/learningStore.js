@@ -33,6 +33,7 @@ import {
 } from '../../shared/knowledgeGraph.js'
 import { clampExcitement, viewSession } from '../../shared/notionSync.js'
 import { normalizeSource } from '../../shared/sources.js'
+import { normalizeClass, sortClasses } from '../../shared/calendarClasses.js'
 import {
   addCollectionItems,
   moveCollectionItem,
@@ -63,6 +64,7 @@ function emptyStore() {
     findings: [],
     sources: [],
     sourceCollections: [],
+    calendarClasses: [],
     cierres: [],
     decks: []
   }
@@ -2537,6 +2539,93 @@ export function restoreSourceCollection(record) {
   const list = collectionList(store)
   const existing = list.find((item) => item.id === record.id)
   const next = normalizeCollection(record, existing)
+  if (existing) Object.assign(existing, next)
+  else list.push(next)
+  writeStore(store)
+  return structuredClone(next)
+}
+
+// ---------------------------------------------------------------------------
+// Calendario: weekly classes. One record per slot so two computers editing different
+// classes never touch the same Notion page.
+
+let calendarWriteHook = null
+
+export function setCalendarWriteHook(fn) {
+  calendarWriteHook = typeof fn === 'function' ? fn : null
+}
+
+function emitCalendarWrite(event) {
+  if (noteWriteSuppress > 0 || !calendarWriteHook) return
+  calendarWriteHook(event)
+}
+
+function calendarList(store) {
+  if (!Array.isArray(store.calendarClasses)) store.calendarClasses = []
+  return store.calendarClasses
+}
+
+/** Every class in week order. */
+export function listCalendarClasses() {
+  return structuredClone(sortClasses(calendarList(readStore())))
+}
+
+export function readCalendarClass(id) {
+  const found = calendarList(readStore()).find((item) => item.id === id)
+  return found ? structuredClone(found) : null
+}
+
+/** Every stored class, for sync scans. Callers must not mutate the records. */
+export function readCalendarClassList() {
+  return calendarList(readStore())
+}
+
+/** Create a class (no `id`) or change one. A partial payload keeps the other fields. */
+export function upsertCalendarClass(payload = {}) {
+  const store = readStore()
+  const list = calendarList(store)
+  const existing = payload.id ? list.find((item) => item.id === payload.id) : null
+  if (payload.id && !existing) throw new Error('Clase no encontrada')
+  const next = normalizeClass(
+    { ...payload, id: existing?.id || makeId(), updatedAt: Date.now() },
+    existing
+  )
+  if (!next.course) throw new Error('La clase necesita un curso')
+  if (existing) Object.assign(existing, next)
+  else list.push(next)
+  writeStore(store)
+  emitCalendarWrite({ op: 'upsert', id: next.id })
+  return structuredClone(next)
+}
+
+export function deleteCalendarClass(id) {
+  const store = readStore()
+  const list = calendarList(store)
+  const index = list.findIndex((item) => item.id === id)
+  if (index < 0) return null
+  const [removed] = list.splice(index, 1)
+  writeStore(store)
+  emitCalendarWrite({ op: 'delete', calendarClass: structuredClone(removed) })
+  return structuredClone(removed)
+}
+
+/** Set a class's Notion cursor without touching anything else or queueing another sync. */
+export function writeCalendarClassNotion(id, notion) {
+  const store = readStore()
+  const found = calendarList(store).find((item) => item.id === id)
+  if (!found) return null
+  found.notion = notion
+  writeStore(store)
+  return structuredClone(found)
+}
+
+/** Put back a class exactly as given (from Notion or another computer). */
+export function restoreCalendarClass(record) {
+  if (!record?.id) throw new Error('Clase no encontrada')
+  const store = readStore()
+  const list = calendarList(store)
+  const existing = list.find((item) => item.id === record.id)
+  const next = normalizeClass(record, existing)
   if (existing) Object.assign(existing, next)
   else list.push(next)
   writeStore(store)

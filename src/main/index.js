@@ -105,6 +105,10 @@ import {
   setProjectWriteHook,
   setSourceWriteHook,
   setCollectionWriteHook,
+  setCalendarWriteHook,
+  listCalendarClasses,
+  upsertCalendarClass,
+  deleteCalendarClass,
   deleteSource,
   deleteSourceCollection,
   listSourceCollections,
@@ -156,6 +160,10 @@ import {
   enqueueNotionCollectionDelete,
   resolveNotionCollectionConflict,
   resolveNotionCollectionDelete,
+  enqueueNotionClassUpsert,
+  enqueueNotionClassDelete,
+  resolveNotionClassConflict,
+  resolveNotionClassDelete,
   enqueueNotionSourceDelete,
   resolveNotionSourceConflict,
   resolveNotionSourceDelete,
@@ -606,6 +614,22 @@ function registerIpcHandlers() {
   setSourceWriteHook((event) => {
     if (event.op === 'delete') enqueueNotionSourceDelete(event.source)
     else enqueueNotionSourceUpsert(event.id)
+  })
+  setCalendarWriteHook((event) => {
+    if (event.op === 'delete') enqueueNotionClassDelete(event.calendarClass)
+    else enqueueNotionClassUpsert(event.id)
+  })
+  // Calendario: weekly classes.
+  ipcMain.handle('list-calendar-classes', () => listCalendarClasses())
+  ipcMain.handle('upsert-calendar-class', (_event, payload = {}) => {
+    const saved = upsertCalendarClass(payload)
+    broadcastToWindows('calendar-changed', { id: saved.id })
+    return saved
+  })
+  ipcMain.handle('delete-calendar-class', (_event, id) => {
+    const removed = deleteCalendarClass(id)
+    broadcastToWindows('calendar-changed', { id })
+    return removed
   })
   ipcMain.handle('get-library-path', () => {
     const libraryPath = getLibraryPath()
@@ -1452,6 +1476,12 @@ function registerIpcHandlers() {
   ipcMain.handle('resolve-notion-collection-delete', (_event, { collectionId, choice } = {}) =>
     resolveNotionCollectionDelete(collectionId, choice)
   )
+  ipcMain.handle('resolve-notion-class-conflict', (_event, { classId, choice } = {}) =>
+    resolveNotionClassConflict(classId, choice)
+  )
+  ipcMain.handle('resolve-notion-class-delete', (_event, { classId, choice } = {}) =>
+    resolveNotionClassDelete(classId, choice)
+  )
   ipcMain.handle('resolve-notion-source-conflict', (_event, { sourceId, choice } = {}) =>
     resolveNotionSourceConflict(sourceId, choice)
   )
@@ -1490,6 +1520,7 @@ app.whenReady().then(() => {
     notifyProjects: () => broadcastToWindows('projects-changed', {}),
     notifySources: () => broadcastToWindows('sources-changed', {}),
     notifyCollections: () => broadcastToWindows('source-collections-changed', {}),
+    notifyCalendar: () => broadcastToWindows('calendar-changed', {}),
     notifyCourse: (coursePath, data) =>
       broadcastToWindows('course-updated', {
         coursePath,

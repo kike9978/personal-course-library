@@ -1,5 +1,6 @@
 import {
   BookOpenText,
+  CalendarDays,
   Flag,
   GalleryVerticalEnd,
   KanbanSquare,
@@ -15,6 +16,7 @@ export const NAV_ITEMS = [
   { id: 'annotations', label: 'Anotaciones', icon: BookOpenText },
   { id: 'sources', label: 'Fuentes', icon: Link2 },
   { id: 'projects', label: 'Proyectos', icon: KanbanSquare },
+  { id: 'calendar', label: 'Calendario', icon: CalendarDays },
   { id: 'cierres', label: 'Cierres', icon: Flag },
   { id: 'playlists', label: 'Listas', icon: ListVideo },
   { id: 'flashcards', label: 'Tarjetas', icon: GalleryVerticalEnd }

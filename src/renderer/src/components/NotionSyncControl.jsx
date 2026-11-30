@@ -268,6 +268,8 @@ function choiceLabel(choice, kind) {
   if (choice === 'remote' && kind === 'proyecto') return 'Quedó el proyecto de Notion'
   if (choice === 'local' && kind === 'fuente') return 'Quedó la fuente de esta biblioteca'
   if (choice === 'local' && kind === 'colección') return 'Quedó la colección de esta biblioteca'
+  if (choice === 'local' && kind === 'clase') return 'Quedó la clase de esta biblioteca'
+  if (choice === 'remote' && kind === 'clase') return 'Quedó la clase de Notion'
   if (choice === 'remote' && kind === 'colección') return 'Quedó la colección de Notion'
   if (choice === 'remote' && kind === 'fuente') return 'Quedó la fuente de Notion'
   if (choice === 'remote') return 'Quedó el texto de Notion'
@@ -276,6 +278,7 @@ function choiceLabel(choice, kind) {
     if (kind === 'proyecto') return 'Proyecto recuperado desde Notion'
     if (kind === 'fuente') return 'Fuente recuperada desde Notion'
     if (kind === 'colección') return 'Colección recuperada desde Notion'
+    if (kind === 'clase') return 'Clase recuperada desde Notion'
     return 'Nota recuperada desde Notion'
   }
   if (choice === 'discard') return 'Página borrada en Notion'
@@ -636,6 +639,76 @@ function NotionSyncAttention({ status, resolvingId, resolveWith, retryingSave })
                 )
               }
             />
+          ))}
+        </div>
+      ) : null}
+      {status?.classConflicts?.length ? (
+        <div className={deletes}>
+          <h4>Clases cambiadas en las dos computadoras</h4>
+          <p>La misma clase del Calendario cambió aquí y en Notion. Elige el día y la hora que se quedan.</p>
+          {status.classConflicts.map((item) => (
+            <VersionChoice
+              key={item.classId}
+              title={item.title || 'Clase'}
+              localText={item.localBody}
+              remoteText={item.remoteBody}
+              busy={resolvingId === item.classId}
+              onChoose={(choice) =>
+                void resolveWith(
+                  item.classId,
+                  choice,
+                  () => window.api.resolveNotionClassConflict(item.classId, choice),
+                  'No se pudo resolver el conflicto',
+                  'clase'
+                )
+              }
+            />
+          ))}
+        </div>
+      ) : null}
+      {status?.classDeleteConflicts?.length ? (
+        <div className={deletes}>
+          <h4>Clases borradas a medias</h4>
+          <p>La clase se quitó aquí y cambió en Notion después de la última sincronización.</p>
+          {status.classDeleteConflicts.map((item) => (
+            <article className={block} key={item.classId}>
+              <strong>{item.title || 'Clase'}</strong>
+              <pre>{item.remoteBody || 'Sin texto'}</pre>
+              <div className={actionsBtns}>
+                <button
+                  type="button"
+                  className={btnGhost}
+                  disabled={resolvingId === item.classId}
+                  onClick={() =>
+                    void resolveWith(
+                      item.classId,
+                      'discard',
+                      () => window.api.resolveNotionClassDelete(item.classId, 'discard'),
+                      'No se pudo resolver el borrado',
+                      'clase'
+                    )
+                  }
+                >
+                  Borrar en Notion
+                </button>
+                <button
+                  type="button"
+                  className={btnPrimary}
+                  disabled={resolvingId === item.classId}
+                  onClick={() =>
+                    void resolveWith(
+                      item.classId,
+                      'keep',
+                      () => window.api.resolveNotionClassDelete(item.classId, 'keep'),
+                      'No se pudo resolver el borrado',
+                      'clase'
+                    )
+                  }
+                >
+                  Recuperar la de Notion
+                </button>
+              </div>
+            </article>
           ))}
         </div>
       ) : null}
@@ -1042,6 +1115,8 @@ export function NotionSyncButton() {
     (status?.projectDeleteConflicts?.length || 0) +
     (status?.sourceConflicts?.length || 0) +
     (status?.collectionConflicts?.length || 0) +
+    (status?.classConflicts?.length || 0) +
+    (status?.classDeleteConflicts?.length || 0) +
     (status?.collectionDeleteConflicts?.length || 0) +
     (status?.sourceDeleteConflicts?.length || 0) +
     (status?.progressConflicts?.length || 0)
