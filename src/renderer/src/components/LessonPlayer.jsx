@@ -25,6 +25,7 @@ import {
   VolumeX
 } from 'lucide-react'
 import { cn } from '../ui/cn'
+import { createPlaybackMeter } from '../learning/playbackMeter'
 
 const playIconBtn =
   'inline-flex h-8 min-w-8 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-sm border-0 bg-transparent px-1.5 text-xs font-semibold whitespace-nowrap text-white/85 tabular-nums transition-colors duration-150 enabled:hover:bg-white/12 enabled:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-coral disabled:cursor-not-allowed disabled:opacity-35 [&_svg]:size-[18px]'
@@ -150,6 +151,36 @@ const LessonPlayer = forwardRef(function LessonPlayer(
   const [subsMenuOpen, setSubsMenuOpen] = useState(false)
   const subsMenuRef = useRef(null)
   const saveTimer = useRef(null)
+  // Seconds actually played, for the day log (Calendario). One meter per lesson.
+  const meterRef = useRef(null)
+  useEffect(() => {
+    const relativePath = lesson?.relativePath
+    if (!coursePath || !relativePath) return undefined
+    const meter = createPlaybackMeter({
+      send: (played) => {
+        window.api
+          ?.recordPlayback?.({ coursePath, lessonRelativePath: relativePath, ...played })
+          ?.catch?.(() => {})
+      }
+    })
+    meterRef.current = meter
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') meter.stop()
+    }
+    window.addEventListener('pagehide', meter.stop)
+    document.addEventListener('visibilitychange', onHide)
+    return () => {
+      window.removeEventListener('pagehide', meter.stop)
+      document.removeEventListener('visibilitychange', onHide)
+      meter.stop()
+      if (meterRef.current === meter) meterRef.current = null
+    }
+  }, [coursePath, lesson?.relativePath])
+  const meterTick = () => {
+    const el = videoRef.current
+    if (!el) return
+    meterRef.current?.tick(el.currentTime, el.playbackRate, !el.paused && !el.seeking)
+  }
   const lastSaveAtRef = useRef(0)
   const restoredFor = useRef(null)
   const autoCompletedFor = useRef(null)
@@ -852,12 +883,17 @@ const LessonPlayer = forwardRef(function LessonPlayer(
               autoPlay={!transport}
               crossOrigin="anonymous"
               onLoadedMetadata={handleLoadedMetadata}
-              onTimeUpdate={scheduleSave}
+              onTimeUpdate={() => {
+                meterTick()
+                scheduleSave()
+              }}
               onPlay={() => setPlaying(true)}
               onPause={() => {
+                meterRef.current?.stop()
                 setPlaying(false)
                 scheduleSave()
               }}
+              onSeeking={() => meterRef.current?.stop()}
               onSeeked={() => {
                 seekHoldRef.current = null
                 scheduleSave()
@@ -865,6 +901,7 @@ const LessonPlayer = forwardRef(function LessonPlayer(
               onClick={togglePlay}
               onDoubleClick={toggleFullscreen}
               onEnded={() => {
+                meterRef.current?.stop()
                 const el = videoRef.current
                 persist(el?.duration || el?.currentTime || 0, { completed: true })
                 setPlaying(false)

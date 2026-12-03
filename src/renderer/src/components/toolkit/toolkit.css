@@ -1,0 +1,867 @@
+/*
+ * Habilidades: trading-card look. See docs/plans/toolkit.md §6.
+ *
+ * Performance rules (the app often runs without GPU acceleration, e.g. under WSL, where every
+ * repaint is done on the CPU):
+ * - Animate only transform and opacity. No animated box-shadow, border-color, filter or
+ *   background-position; no mix-blend-mode or backdrop-filter.
+ * - The tilt writes `transform` inline on the hovered element only (useTilt), never inherited
+ *   custom properties, so moving the pointer does not restyle the card's subtree.
+ * - Nothing animates forever. Layers are promoted (will-change) only while hovered.
+ */
+
+.tk-tilt {
+  perspective: 900px;
+}
+
+/* ---------- Art slots ---------- */
+
+.tk-art {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--tk-tint) 7%, var(--color-surface));
+}
+.tk-art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.tk-art[data-missing] {
+  border: 1.5px dashed color-mix(in srgb, var(--tk-tint) 55%, transparent);
+}
+.tk-art__placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px;
+  text-align: center;
+  color: color-mix(in srgb, var(--tk-tint) 80%, var(--color-ink));
+}
+.tk-art__label {
+  font-size: 11px;
+  font-weight: 600;
+}
+.tk-art__path {
+  font-size: 10px;
+  opacity: 0.85;
+  overflow-wrap: normal;
+}
+.tk-art__size {
+  font-size: 10px;
+  opacity: 0.6;
+}
+
+/* ---------- Foil ----------
+ * A pre-painted sheen twice the card's size, slid with transform (useTilt moves .tk-foil__sheen).
+ * Painted once; moving it is compositing only. */
+
+.tk-foil {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+.tk-foil__sheen {
+  position: absolute;
+  inset: -50%;
+  background:
+    radial-gradient(circle at 50% 50%, rgb(255 255 255 / 0.3), transparent 22%),
+    linear-gradient(
+      115deg,
+      transparent 30%,
+      rgb(244 192 209 / 0.35) 42%,
+      rgb(159 225 203 / 0.35) 50%,
+      rgb(250 199 117 / 0.35) 58%,
+      transparent 70%
+    );
+}
+.tk-card:hover .tk-foil__sheen,
+.tk-binder:hover .tk-foil__sheen {
+  will-change: transform;
+}
+
+/* ---------- Binder (program / medium) ---------- */
+
+.tk-binder {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  background: none;
+  border: 0;
+  transform-style: preserve-3d;
+  transition: transform 0.5s var(--ease-pop);
+}
+.tk-binder[data-tilting] {
+  transition: none;
+  will-change: transform;
+}
+.tk-binder:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 4px;
+  border-radius: 14px;
+}
+.tk-binder__pages {
+  position: absolute;
+  inset: 6px 4px -4px 10px;
+  border-radius: 12px;
+  background: var(--color-cream);
+  border: 1px solid var(--color-border);
+  transform: translateZ(-6px);
+}
+.tk-binder__pages::before,
+.tk-binder__pages::after {
+  content: '';
+  position: absolute;
+  inset: 10px 10px auto 14px;
+  height: 46%;
+  border-radius: 6px;
+  border: 1px dashed var(--color-border-strong);
+}
+.tk-binder__pages::after {
+  inset: auto 10px 10px 14px;
+  height: 30%;
+}
+.tk-binder__cover {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 10px 12px 16px;
+  border-radius: 12px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-card);
+  transform-origin: left center;
+  transition: transform 0.55s var(--ease-pop);
+}
+.tk-binder__cover::before {
+  /* spine */
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 7px;
+  border-radius: 12px 0 0 12px;
+  background: var(--tk-tint);
+  opacity: 0.85;
+}
+.tk-binder:hover .tk-binder__cover,
+.tk-binder:focus-visible .tk-binder__cover {
+  transform: rotateY(-16deg) translateZ(8px);
+}
+.tk-binder:hover .tk-foil {
+  opacity: 0.8;
+}
+.tk-binder[data-inactive] {
+  opacity: 0.55;
+  transition:
+    transform 0.5s var(--ease-pop),
+    opacity 0.2s;
+}
+.tk-binder[data-inactive]:hover {
+  opacity: 0.85;
+}
+
+.tk-seal {
+  /* sticker in the top-right corner, so the art placeholder's file name stays readable */
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #fff;
+  background: var(--tk-tint);
+  box-shadow: 0 4px 10px -4px rgb(0 0 0 / 0.35);
+  transform: rotate(6deg);
+}
+.tk-binder:hover .tk-seal {
+  animation: tk-seal-wiggle 0.6s var(--ease-pop);
+}
+@keyframes tk-seal-wiggle {
+  30% {
+    transform: rotate(12deg) scale(1.08);
+  }
+  70% {
+    transform: rotate(2deg);
+  }
+}
+
+/* ---------- Rarity gems ---------- */
+
+.tk-gem {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  transform: rotate(45deg);
+  border-radius: 2px;
+}
+.tk-gem--comun {
+  background: #b4b2a9;
+}
+.tk-gem--rara {
+  background: #85b7eb;
+}
+.tk-gem--epica {
+  background: #ef9f27;
+}
+.tk-gem--empty {
+  background: transparent;
+  border: 1px dashed var(--color-border-strong);
+}
+
+/* ---------- Card (63:88) ----------
+ * .tk-card   tilts (inline transform from useTilt)
+ * .tk-card__flip   turns 180° when the card is pressed
+ * .tk-card__face   front and back */
+
+.tk-card {
+  --frame: #b4b2a9;
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 63 / 88;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+  transform-style: preserve-3d;
+  transition: transform 0.5s var(--ease-pop);
+}
+.tk-card[data-tilting] {
+  transition: none;
+  will-change: transform;
+}
+.tk-card:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 4px;
+  border-radius: 12px;
+}
+.tk-card--rara {
+  --frame: #85b7eb;
+}
+.tk-card--epica {
+  --frame: #ef9f27;
+}
+.tk-card__flip {
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+  transition: transform 0.55s var(--ease-pop);
+}
+.tk-card[aria-pressed='true'] .tk-card__flip,
+.tk-card[data-flipped] .tk-card__flip {
+  transform: rotateY(180deg);
+}
+.tk-card__face {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  overflow: hidden;
+  border-radius: 11px;
+  border: 3px solid var(--frame);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+  backface-visibility: hidden;
+}
+.tk-card__back {
+  transform: rotateY(180deg);
+  background: color-mix(in srgb, var(--frame) 8%, var(--color-surface));
+}
+.tk-card__name {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--color-ink);
+}
+.tk-card__type {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-top: 1px solid var(--color-border);
+  padding-top: 4px;
+  font-size: 11px;
+  color: var(--color-ink-soft);
+}
+.tk-card__text {
+  flex: 0 0 auto;
+  min-height: 0;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--color-ink);
+  display: -webkit-box;
+  -webkit-line-clamp: var(--tk-lines, 2);
+  -webkit-box-orient: vertical;
+}
+.tk-card--rara:hover .tk-foil {
+  opacity: 0.5;
+}
+.tk-card--epica .tk-foil {
+  opacity: 0.35;
+}
+.tk-card--epica:hover .tk-foil {
+  opacity: 0.8;
+}
+
+/* ---------- Deal (binder opens) ---------- */
+
+.tk-deal {
+  animation: tk-deal 0.7s var(--ease-pop) both;
+  animation-delay: calc(var(--i, 0) * 40ms);
+}
+@keyframes tk-deal {
+  from {
+    opacity: 0;
+    transform: translateY(40px) translateZ(-160px) rotateX(18deg) rotateZ(-8deg);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.tk-deal--pack {
+  animation-duration: 0.9s;
+}
+/* Skill cards arrive face down (their illustrated back) and turn face up as they land. */
+.tk-deal--flip .tk-card__flip {
+  animation: tk-deal-flip 0.7s var(--ease-pop) both;
+  animation-delay: calc(var(--i, 0) * 40ms + 0.25s);
+}
+.tk-deal--pack.tk-deal--flip .tk-card__flip {
+  animation-duration: 0.8s;
+  animation-delay: calc(var(--i, 0) * 40ms + 0.45s);
+}
+@keyframes tk-deal-flip {
+  from {
+    transform: rotateY(180deg);
+  }
+  to {
+    transform: none;
+  }
+}
+
+.tk-rise {
+  animation: tk-rise 0.45s var(--ease-pop) both;
+  animation-delay: calc(var(--i, 0) * 30ms);
+}
+@keyframes tk-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+/* Long sections below the fold are not rendered until they scroll near. */
+.tk-lazy {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 900px;
+}
+
+/* ---------- Skill cards ----------
+ * Front reads like a game ability: name bar, art, type line, effect text with highlighted terms.
+ * Back is an illustration slot (ui/card-back.webp, or backs/<program>.webp). */
+
+.tk-card--none {
+  --frame: #d3d1c7;
+}
+.tk-card--none .tk-card__front {
+  border-style: dashed;
+}
+.tk-card__title {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+/* Small cards: a wider art crop leaves room for four full lines of effect. */
+.tk-card--skill .tk-card__front {
+  gap: 5px;
+}
+.tk-card--skill .tk-card__text {
+  -webkit-line-clamp: var(--tk-lines, 4);
+  font-size: 11.5px;
+  line-height: 1.36;
+}
+.tk-card__foot {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10px;
+  color: var(--color-ink-soft);
+}
+.tk-kw {
+  font-weight: 700;
+  color: color-mix(in srgb, var(--frame) 45%, var(--color-ink));
+}
+.tk-card--none .tk-kw,
+.tk-card--comun .tk-kw {
+  color: var(--color-ink);
+}
+.tk-num {
+  font-weight: 700;
+  color: #0f6e56;
+}
+.tk-card__back.tk-card__back--art {
+  padding: 6px;
+  background: color-mix(in srgb, var(--frame) 30%, var(--color-surface));
+}
+.tk-card__back-art {
+  flex: 1;
+  height: 100%;
+}
+.tk-card__back-gem {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  translate: -50% 0;
+}
+
+/* Big card in the inspector */
+.tk-card--lg .tk-card__face,
+.tk-card--lg.tk-card--skill .tk-card__front {
+  gap: 10px;
+  padding: 14px;
+  border-width: 5px;
+  border-radius: 18px;
+}
+.tk-card--lg .tk-card__back--art {
+  padding: 10px;
+}
+.tk-card--lg .tk-card__title {
+  font-size: 20px;
+}
+.tk-card--lg .tk-card__type {
+  font-size: 13px;
+}
+.tk-card--lg .tk-card__text {
+  font-size: 15px;
+  --tk-lines: 6;
+}
+.tk-card--lg .tk-card__foot {
+  font-size: 12px;
+}
+.tk-card--lg .tk-gem {
+  width: 14px;
+  height: 14px;
+}
+
+/* ---------- Inspector ---------- */
+
+.tk-inspect {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  overflow: auto;
+  padding: 3rem 2rem 2rem;
+  background: rgb(23 21 28 / 0.96);
+  color: #f1efe8;
+  animation: tk-fade 0.2s ease-out both;
+}
+.tk-inspect__body {
+  display: grid;
+  grid-template-columns: minmax(220px, 300px) minmax(0, 1fr) minmax(220px, 300px);
+  align-items: center;
+  gap: 40px;
+  width: 100%;
+  max-width: 1100px;
+}
+@media (max-width: 900px) {
+  .tk-inspect__body {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    gap: 24px;
+  }
+  .tk-inspect__main,
+  .tk-inspect__side {
+    width: 100%;
+    max-width: 520px;
+  }
+}
+.tk-inspect__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  max-width: 300px;
+  animation: tk-inspect-in 0.45s var(--ease-pop) both;
+}
+.tk-inspect__card > .tk-tilt {
+  width: 100%;
+}
+@keyframes tk-inspect-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.94);
+  }
+}
+.tk-inspect__flip,
+.tk-inspect__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid rgb(255 255 255 / 0.18);
+  border-radius: 999px;
+  background: none;
+  font-size: 12px;
+  color: #d3d1c7;
+  cursor: pointer;
+}
+.tk-inspect__flip:hover,
+.tk-inspect__btn:hover {
+  background: rgb(255 255 255 / 0.08);
+  color: #fff;
+}
+.tk-inspect__btn--danger:hover {
+  border-color: #f09595;
+  color: #f7c1c1;
+}
+.tk-inspect__main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  animation: tk-rise 0.4s var(--ease-pop) 0.05s both;
+}
+.tk-inspect__rarity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #b4b2a9;
+}
+.tk-inspect__rarity--rara {
+  color: #85b7eb;
+}
+.tk-inspect__rarity--epica {
+  color: #fac775;
+}
+.tk-inspect__name {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 34px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+  color: #fff;
+}
+.tk-inspect__effect {
+  margin: 0;
+  font-size: 19px;
+  line-height: 1.5;
+  color: #e8e6df;
+}
+.tk-inspect__effect .tk-kw {
+  color: #fac775;
+}
+.tk-inspect__effect .tk-num {
+  color: #5dcaa5;
+}
+.tk-inspect__program {
+  margin: 0;
+  font-size: 13px;
+  color: #888780;
+}
+.tk-inspect__side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: tk-rise 0.4s var(--ease-pop) 0.12s both;
+}
+.tk-gloss {
+  padding: 12px 14px;
+  border: 1px solid rgb(250 199 117 / 0.35);
+  border-radius: 6px;
+  background: rgb(0 0 0 / 0.35);
+}
+.tk-gloss--quiet,
+.tk-gloss--list {
+  border-color: rgb(255 255 255 / 0.14);
+}
+.tk-gloss__term {
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #fac775;
+}
+.tk-gloss--quiet .tk-gloss__term,
+.tk-gloss--list .tk-gloss__term {
+  color: #f1efe8;
+}
+.tk-gloss__def {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #d3d1c7;
+}
+.tk-gloss--list ul {
+  max-height: 12rem;
+  overflow: auto;
+}
+.tk-gloss--list button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  text-align: left;
+  font-size: 13px;
+  color: #d3d1c7;
+  cursor: pointer;
+}
+.tk-gloss--list button:hover {
+  background: rgb(255 255 255 / 0.08);
+  color: #fff;
+}
+.tk-inspect__close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: inline-flex;
+  padding: 6px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: #d3d1c7;
+  cursor: pointer;
+}
+.tk-inspect__close:hover {
+  background: rgb(255 255 255 / 0.1);
+  color: #fff;
+}
+.tk-inspect__nav {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 13px;
+  color: #b4b2a9;
+}
+.tk-inspect__nav button {
+  display: inline-flex;
+  padding: 6px;
+  border: 1px solid rgb(255 255 255 / 0.18);
+  border-radius: 999px;
+  background: none;
+  color: #f1efe8;
+  cursor: pointer;
+}
+.tk-inspect__nav button:hover {
+  background: rgb(255 255 255 / 0.1);
+}
+
+.tk-levelup {
+  position: relative;
+}
+.tk-levelup::after {
+  /* gold ring that grows and fades: a transform + opacity animation, no shadow repaint */
+  content: '';
+  position: absolute;
+  inset: -3px;
+  z-index: 1;
+  border: 3px solid #ef9f27;
+  border-radius: 14px;
+  pointer-events: none;
+  opacity: 0;
+  animation: tk-ring 1.4s ease-out 0.6s 2;
+}
+@keyframes tk-ring {
+  0% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.12);
+  }
+}
+.tk-levelup__tag {
+  position: absolute;
+  z-index: 2;
+  top: -10px;
+  left: 50%;
+  translate: -50% 0;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #412402;
+  background: #fac775;
+  box-shadow: 0 4px 10px -4px rgb(0 0 0 / 0.35);
+  animation: tk-rise 0.5s var(--ease-pop) 0.8s both;
+}
+
+/* ---------- Booster ---------- */
+
+.tk-booster {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 2rem 1rem;
+  background: rgb(23 21 28 / 0.9);
+  animation: tk-fade 0.25s ease-out both;
+}
+@keyframes tk-fade {
+  from {
+    opacity: 0;
+  }
+}
+.tk-booster__inner {
+  display: flex;
+  max-width: 1100px;
+  flex-direction: column;
+  gap: 1.5rem;
+  perspective: 1000px;
+}
+.tk-booster__hand {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 18px;
+}
+.tk-pack {
+  position: relative;
+  width: 220px;
+  margin: 0 auto;
+  padding: 10px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--color-surface);
+  box-shadow: 0 20px 50px -20px rgb(0 0 0 / 0.6);
+  cursor: pointer;
+  transition: transform 0.3s var(--ease-pop);
+}
+.tk-pack:hover {
+  transform: translateY(-4px) rotate(-1.5deg);
+}
+.tk-pack:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 4px;
+}
+.tk-pack__label {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--color-ink);
+}
+.tk-pack__label small {
+  font-family: var(--font-body);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-ink-soft);
+}
+.tk-pack--shake {
+  animation: tk-shake 0.45s ease-in-out 2;
+}
+@keyframes tk-shake {
+  25% {
+    transform: rotate(-5deg) scale(1.05);
+  }
+  75% {
+    transform: rotate(5deg) scale(1.05);
+  }
+}
+.tk-pack--burst {
+  animation: tk-burst 0.35s ease-in forwards;
+}
+@keyframes tk-burst {
+  to {
+    transform: scale(1.35);
+    opacity: 0;
+  }
+}
+.tk-booster__skip {
+  align-self: center;
+  padding: 6px 14px;
+  border: 1px solid rgb(255 255 255 / 0.3);
+  border-radius: 999px;
+  background: transparent;
+  font-size: 13px;
+  color: rgb(255 255 255 / 0.85);
+  cursor: pointer;
+}
+.tk-booster__skip:hover {
+  background: rgb(255 255 255 / 0.1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tk-binder,
+  .tk-binder__cover,
+  .tk-card,
+  .tk-card__flip,
+  .tk-pack {
+    transition: none !important;
+  }
+  .tk-binder:hover .tk-binder__cover {
+    transform: none;
+  }
+  .tk-deal,
+  .tk-deal--flip .tk-card__flip,
+  .tk-inspect,
+  .tk-inspect__card,
+  .tk-inspect__main,
+  .tk-inspect__side,
+  .tk-rise,
+  .tk-seal,
+  .tk-booster,
+  .tk-pack,
+  .tk-levelup::after,
+  .tk-levelup__tag {
+    animation: none !important;
+  }
+  .tk-foil {
+    display: none;
+  }
+}

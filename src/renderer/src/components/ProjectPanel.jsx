@@ -183,6 +183,17 @@ function ProjectPanel({
   plain = false
 }) {
   const isNew = !project?.id
+  // Time with this project open counts toward Proyecto classes in Calendario. Every 30 s while
+  // the window is in front; the main process skips beats when the computer is idle.
+  useEffect(() => {
+    const projectId = project?.id
+    if (!projectId || !coursePath) return undefined
+    const beat = setInterval(() => {
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return
+      window.api?.recordProjectTime?.(coursePath, projectId)?.catch?.(() => {})
+    }, 30_000)
+    return () => clearInterval(beat)
+  }, [coursePath, project?.id])
   const [title, setTitle] = useState(project?.title || '')
   const [notes, setNotes] = useState(project?.notes || '')
   const [status, setStatus] = useState(project?.status || 'todo')

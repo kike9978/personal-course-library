@@ -39,6 +39,10 @@ import {
   restoreCalendarClass,
   writeCalendarClassNotion,
   deleteCalendarClass,
+  readDayLog,
+  readDayLogList,
+  restoreDayLog,
+  writeDayLogNotion,
   restoreSource,
   writeSourceNotion,
   upsertTopic,
@@ -105,6 +109,8 @@ import {
   classText,
   classWire
 } from '../../shared/calendarClasses.js'
+import { dayLogFromBody, dayLogWire } from '../../shared/dayLog.js'
+import { getInstallId } from './installId.js'
 import { canonicalSourceUrl } from '../../shared/sources.js'
 import { resolveSourceMeta } from './sourceMeta.js'
 import { ensureSourceThumbnail } from './sourceThumbs.js'
@@ -170,6 +176,7 @@ let hooks = {
   notifySources() {},
   notifyCollections() {},
   notifyCalendar() {},
+  notifyDayLog() {},
   notifyCourse() {},
   notifyStatus() {},
   isActive() {
@@ -1516,6 +1523,7 @@ async function drain() {
         else if (job.op === 'source-adopt') await adoptNewNotionSource(client, job)
         else if (job.op === 'collection-upsert') await reconcileCollection(client, job.collectionId)
         else if (job.op === 'class-upsert') await reconcileClass(client, job.classId)
+        else if (job.op === 'daylog-upsert') await reconcileDayLog(client, job.dayLogId)
         else if (job.op === 'class-delete') await reconcileClassDelete(client, job.classId)
         else if (job.op === 'collection-delete')
           await reconcileCollectionDelete(client, job.collectionId)
@@ -1540,7 +1548,8 @@ async function drain() {
           job.op === 'source-delete' ||
           job.op === 'source-adopt' ||
           job.op === 'collection-delete' ||
-          job.op === 'class-delete'
+          job.op === 'class-delete' ||
+          job.op === 'daylog-upsert'
         ) {
           // Retried from the queue; nothing to record on a link.
         } else if (
@@ -2648,6 +2657,7 @@ function applyRemoteCollection(id, remote) {
       description: parsed.description,
       layout: parsed.layout,
       cover: parsed.cover,
+      smart: parsed.smart,
       // Captions and order come from Notion; when each item was added stays local.
       items: parsed.items.map((item) => ({
         ...item,
@@ -2831,7 +2841,6 @@ async function reconcileProject(client, id, coursePath) {
   const wire = projectWire(project)
   const localHash = wireHash(wire.title, wire.body)
   const remote = await loadKindPage(client, 'project', id, project.notion?.pageId)
-  const parsed = remote ? projectFromBody(remote.body) : null
   // Deleted on another computer: the page this copy last synced is in the trash and no
   // other row carries the id. Without this, the next push would bring it back.
   if (!remote && project.notion?.pageId && (await client.pageGone(project.notion.pageId))) {
@@ -2841,6 +2850,7 @@ async function reconcileProject(client, id, coursePath) {
       return
     }
   }
+  const parsed = remote ? projectFromBody(remote.body) : null
   const action = decideSync({
     hasRemote: Boolean(remote && parsed),
     localHash,
@@ -3054,6 +3064,7 @@ function rowCursorEdited(row) {
   if (kind === 'source') return readSource(id)?.notion?.remoteEditedAt || ''
   if (kind === 'collection') return readSourceCollection(id)?.notion?.remoteEditedAt || ''
   if (kind === 'class') return readCalendarClass(id)?.notion?.remoteEditedAt || ''
+  if (kind === 'daylog') return readDayLog(id)?.notion?.remoteEditedAt || ''
   return ''
 }
 
@@ -3092,6 +3103,12 @@ function enqueueChangedRow(row) {
     const key = sourceJobKey(id)
     if (saveConflictParked(key) || readSource(id)?.notion?.conflict) return false
     jobs.set(key, { op: 'source-upsert', sourceId: id, attempts: jobs.get(key)?.attempts || 0 })
+    return true
+  }
+  if (kind === 'daylog') {
+    const key = dayLogJobKey(id)
+    if (saveConflictParked(key)) return false
+    jobs.set(key, { op: 'daylog-upsert', dayLogId: id, attempts: jobs.get(key)?.attempts || 0 })
     return true
   }
   if (kind === 'class') {
@@ -3300,6 +3317,15 @@ function queueLocalRowDrift() {
       jobs.set(key, { op: 'class-upsert', classId: item.id, attempts: jobs.get(key)?.attempts || 0 })
     }
   }
+  const installId = getInstallId()
+  for (const log of readDayLogList()) {
+    if (log.installId !== installId) continue
+    const key = dayLogJobKey(log.id)
+    if (saveConflictParked(key)) continue
+    if (log.notion?.ackedHash !== dayLogHash(log) || !log.notion?.pageId) {
+      jobs.set(key, { op: 'daylog-upsert', dayLogId: log.id, attempts: jobs.get(key)?.attempts || 0 })
+    }
+  }
   for (const tomb of readState().classTombstones || []) {
     if (tomb.conflict) continue
     const key = classJobKey(tomb.classId)
@@ -3357,6 +3383,7 @@ function jobIdForRow(row) {
   if (kind === 'source') return row?.externalId ? sourceJobKey(id) : sourceAdoptKey(row?.pageId)
   if (kind === 'collection') return collectionJobKey(id)
   if (kind === 'class') return classJobKey(id)
+  if (kind === 'daylog') return dayLogJobKey(id)
   return ''
 }
 
@@ -3378,7 +3405,6 @@ function rememberParked(row, parked, seen) {
   parked.push(parkedIdentity({ ...row, kind }))
 }
 
-async function queueRowPoll(client) {
 /**
  * The edited-since poll never sees a trashed page, so a project deleted on another
  * computer would stay here. Now and then, list the project rows still in Notion and
@@ -3434,6 +3460,7 @@ async function queueGoneClasses(client) {
   }
 }
 
+async function queueRowPoll(client) {
   const startedAt = new Date().toISOString()
   const state = readState()
   const watermark = state.pollWatermark || ''
@@ -3479,9 +3506,9 @@ async function queueGoneClasses(client) {
     queueLocalRowDrift()
     driftedGeneration = localDriftGeneration
   }
-  // The watermark moves every pass; on disk it only saves re-reading a little after a restart.
   await queueGoneProjects(client)
   await queueGoneClasses(client)
+  // The watermark moves every pass; on disk it only saves re-reading a little after a restart.
   // Write when the parked rows change, or every few minutes, not on every 15 s pass.
   const parkedChanged = JSON.stringify(parked) !== JSON.stringify(state.parked || [])
   state.pollWatermark = startedAt
@@ -3663,7 +3690,8 @@ const PAGE_ICONS = {
   intent: '✨',
   source: '🔗',
   collection: '🗃️',
-  class: '📅'
+  class: '📅',
+  daylog: '🗓️'
 }
 
 const PLAYLIST_MARKER = 'node:table:playlists'
@@ -4057,7 +4085,8 @@ function localProgress(coursePath) {
       lastOpenedAt: course?.lastOpenedAt || 0,
       lastViewedAt: course?.lastViewedAt || 0,
       excitement: course?.excitement || 0,
-      excitementAt: course?.excitementAt || 0
+      excitementAt: course?.excitementAt || 0,
+      totalDurationSec: course?.totalDurationSec || 0
     }).body
   )
 }
@@ -4108,6 +4137,10 @@ async function applyProgress(coursePath, data, notion) {
     excitement: next.excitement || 0,
     excitementAt: next.excitementAt || null,
     inProcess: Boolean(next.inProcess),
+    totalDurationSec: Math.max(
+      Number(course?.totalDurationSec) || 0,
+      Number(next.totalDurationSec) || 0
+    ),
     notion
   })
   const file = coursePropsFile(coursePath)
@@ -4370,10 +4403,10 @@ const BACKGROUND_POLL_MS = 60000
 const POLL_STATE_WRITE_MS = 5 * 60 * 1000
 let lastPollAt = 0
 let pollStateWrittenAt = 0
-
 const GONE_PROJECTS_CHECK_MS = 60 * 1000
 let goneProjectsCheckedAt = 0
 let goneClassesCheckedAt = 0
+
 function setRemoteWatch(active) {
   if (!active) {
     clearInterval(pollTimer)
@@ -4418,6 +4451,7 @@ export function startNotionSync(nextHooks = {}) {
     notifySources: nextHooks.notifySources || (() => {}),
     notifyCollections: nextHooks.notifyCollections || (() => {}),
     notifyCalendar: nextHooks.notifyCalendar || (() => {}),
+    notifyDayLog: nextHooks.notifyDayLog || (() => {}),
     notifyCourse: nextHooks.notifyCourse || (() => {}),
     notifyStatus: nextHooks.notifyStatus || (() => {}),
     isActive: nextHooks.isActive || (() => true)
@@ -4982,6 +5016,81 @@ export async function resolveNotionClassDelete(classId, choice) {
     publish()
     return publicStatus()
   })
+}
+
+// ---------------------------------------------------------------------------
+// Day log (Kind = daylog): one page per computer per month. Only the computer named in the
+// page writes it, so it never conflicts: this computer pushes its own pages and pulls the rest.
+
+const DAYLOG_PUSH_DELAY_MS = 60_000
+const pendingDayLogs = new Set()
+let dayLogTimer = null
+
+function dayLogJobKey(id) {
+  return `daylog:${id}`
+}
+
+function dayLogHash(log) {
+  const wire = dayLogWire(log)
+  return wireHash(wire.title, wire.body)
+}
+
+function applyRemoteDayLog(id, remote) {
+  const parsed = dayLogFromBody(remote?.body)
+  if (!parsed) return false
+  withoutNoteWriteHook(() =>
+    restoreDayLog(id, remote.body, cursorFrom(remote, dayLogHash(parsed), { pulledAt: Date.now() }))
+  )
+  hooks.notifyDayLog()
+  return true
+}
+
+async function reconcileDayLog(client, id) {
+  const local = readDayLog(id)
+  if (local && local.installId === getInstallId()) {
+    const hash = dayLogHash(local)
+    if (local.notion?.pageId && local.notion.ackedHash === hash) return
+    const wire = dayLogWire(local)
+    const remote = local.notion?.pageId ? null : await loadKindPage(client, 'daylog', id, null)
+    const pageId = local.notion?.pageId || remote?.pageId || null
+    const page = await client.saveRow({
+      kind: 'daylog',
+      externalId: id,
+      parentExternalId: CALENDAR_COURSE_KEY,
+      courseKey: CALENDAR_COURSE_KEY,
+      title: wire.title,
+      body: wire.body,
+      pageId,
+      databaseRow: Boolean(pageId),
+      emoji: PAGE_ICONS.daylog
+    })
+    if (!page?.pageId) throw new Error('Notion no devolvió la página')
+    withoutNoteWriteHook(() => writeDayLogNotion(id, cursorFrom(page, hash)))
+    return
+  }
+  // Another computer's page (or this one's, missing here): take Notion's copy when it changed.
+  const remote = await loadKindPage(client, 'daylog', id, local?.notion?.pageId)
+  if (!remote) return
+  const parsed = dayLogFromBody(remote.body)
+  if (!parsed || (local && local.notion?.ackedHash === dayLogHash(parsed))) return
+  applyRemoteDayLog(id, remote)
+}
+
+/** Playback writes the log every 30 s; Notion gets the month page at most once a minute. */
+export function enqueueNotionDayLog(id) {
+  if (!id || !getNotionConfig().enabled) return
+  pendingDayLogs.add(id)
+  if (dayLogTimer) return
+  dayLogTimer = setTimeout(() => {
+    dayLogTimer = null
+    for (const pending of pendingDayLogs) {
+      const key = dayLogJobKey(pending)
+      jobs.set(key, { op: 'daylog-upsert', dayLogId: pending, attempts: jobs.get(key)?.attempts || 0 })
+    }
+    pendingDayLogs.clear()
+    bumpLocalDrift()
+    schedule(1200)
+  }, DAYLOG_PUSH_DELAY_MS)
 }
 
 export function enqueueNotionIntent() {

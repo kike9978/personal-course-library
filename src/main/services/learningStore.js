@@ -34,12 +34,15 @@ import {
 import { clampExcitement, viewSession } from '../../shared/notionSync.js'
 import { normalizeSource } from '../../shared/sources.js'
 import { normalizeClass, sortClasses } from '../../shared/calendarClasses.js'
+import { dayLogFromBody, emptyDayLog, monthKey } from '../../shared/dayLog.js'
 import {
   addCollectionItems,
   moveCollectionItem,
   normalizeCollection
 } from '../../shared/collections.js'
 import { cardKey, cardType, checkCardFields } from '../../shared/flashcardCards.js'
+import { normalizeSkillInput, skillKey } from '../../shared/toolkitBrief.js'
+import { programKey } from '../../shared/coursePrograms.js'
 import {
   cierreCourseKey,
   findCierreForSubject,
@@ -65,9 +68,15 @@ function emptyStore() {
     sources: [],
     sourceCollections: [],
     calendarClasses: [],
+    dayLogs: [],
     cierres: [],
-    decks: []
+    decks: [],
+    toolkit: emptyToolkit()
   }
+}
+
+function emptyToolkit() {
+  return { skills: [], dismissed: [], lastBriefAt: {} }
 }
 
 function emptyCourseState() {
@@ -452,6 +461,10 @@ function loadStoreFromDisk() {
       data.sourceCollections = []
       dirty = true
     }
+    if (!data.toolkit || typeof data.toolkit !== 'object' || !Array.isArray(data.toolkit.skills)) {
+      data.toolkit = emptyToolkit()
+      dirty = true
+    }
     for (const course of Object.values(data.courses || {})) ensureArrays(course)
     if (ensureKnowledge(data)) dirty = true
     if (clearDefaultNoteTitles(data.findings)) dirty = true
@@ -662,6 +675,9 @@ export function writeCourseProgress(coursePath, patch = {}) {
     course.excitementAt = Math.max(0, Math.round(Number(patch.excitementAt) || 0)) || null
   }
   if ('inProcess' in patch) course.inProcess = Boolean(patch.inProcess)
+  if ('totalDurationSec' in patch) {
+    course.totalDurationSec = Math.max(0, Math.round(Number(patch.totalDurationSec) || 0))
+  }
   if ('notion' in patch) course.notion = patch.notion
   store.courses[key] = course
   writeStore(store)
@@ -687,6 +703,12 @@ export function setCourseCurriculum(coursePath, playableLessons) {
     relativePath: l.relativePath,
     title: l.title || lessonTitleFromPath(l.relativePath)
   }))
+  // Length of the whole course from the media headers, for pacing in Calendario.
+  const total = (playableLessons || []).reduce(
+    (sum, l) => sum + Math.max(0, Number(l.durationSec) || 0),
+    0
+  )
+  if (total > 0) course.totalDurationSec = Math.round(total)
   store.courses[key] = course
   writeStore(store)
   return presentCourse(store, key, course)
@@ -1084,7 +1106,10 @@ export function upsertNote(coursePath, payload) {
     savedId = finding.id
   }
 
-  keepSourcesWithNotes(store, findingRecord(savedId) || store.findings.find((f) => f.id === savedId))
+  keepSourcesWithNotes(
+    store,
+    findingRecord(savedId) || store.findings.find((f) => f.id === savedId)
+  )
 
   // Autosave sends this every pause in typing. Batch the disk write like playback progress;
   // pending writes are flushed on quit.
@@ -2035,6 +2060,148 @@ export function markDeckAnkiSynced(deckId, at = Date.now()) {
   return publicDeck(deck)
 }
 
+/** Herramientas: saved skills (Phase 2 fills them). Levels are worked out in the renderer. */
+export function getToolkit() {
+  const toolkit = readStore().toolkit || emptyToolkit()
+  return structuredClone({
+    skills: Array.isArray(toolkit.skills) ? toolkit.skills : [],
+    dismissed: Array.isArray(toolkit.dismissed) ? toolkit.dismissed : [],
+    lastBriefAt:
+      toolkit.lastBriefAt && typeof toolkit.lastBriefAt === 'object' ? toolkit.lastBriefAt : {}
+  })
+}
+
+function toolkitOf(store) {
+  if (!store.toolkit || typeof store.toolkit !== 'object') store.toolkit = emptyToolkit()
+  const toolkit = store.toolkit
+  if (!Array.isArray(toolkit.skills)) toolkit.skills = []
+  if (!Array.isArray(toolkit.dismissed)) toolkit.dismissed = []
+  if (!toolkit.lastBriefAt || typeof toolkit.lastBriefAt !== 'object') toolkit.lastBriefAt = {}
+  return toolkit
+}
+
+/**
+ * Save reviewed rows from a toolkit reply. `rows` come from parseToolkitBrief (new, merge or
+ * rewrite: a saved card renamed and re-worded in place, keeping its id and evidence);
+ * `programs` are the program names the brief covered, stamped in lastBriefAt.
+ * Returns { added, merged, rewritten }, each a list of skill ids.
+ */
+export function saveToolkitRows({ rows = [], programs = [] } = {}) {
+  const store = readStore()
+  const toolkit = toolkitOf(store)
+  const now = Date.now()
+  const added = []
+  const merged = []
+  const rewritten = []
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (row?.action === 'merge') {
+      const skill = toolkit.skills.find((item) => item.id === row.targetId)
+      if (!skill) continue
+      const have = new Set((skill.evidence || []).map((ref) => `${ref.kind}:${ref.id}`))
+      const next = normalizeSkillInput(
+        { evidence: [...(skill.evidence || []), ...(row.evidence || [])] },
+        skill
+      )
+      if (next.evidence.every((ref) => have.has(`${ref.kind}:${ref.id}`))) continue
+      skill.evidence = next.evidence
+      skill.updatedAt = now
+      merged.push(skill.id)
+      continue
+    }
+    if (row?.action === 'rewrite') {
+      const skill = toolkit.skills.find((item) => item.id === row.targetId)
+      if (!skill) continue
+      let next
+      try {
+        next = normalizeSkillInput(
+          {
+            name: row.name,
+            summary: row.summary,
+            type: row.type,
+            keywords: row.keywords,
+            evidence: [...(skill.evidence || []), ...(row.evidence || [])]
+          },
+          skill
+        )
+      } catch {
+        continue
+      }
+      const key = `${programKey(skill.program)}::${skillKey(next.name)}`
+      const taken = toolkit.skills.some(
+        (item) =>
+          item.id !== skill.id && `${programKey(item.program)}::${skillKey(item.name)}` === key
+      )
+      Object.assign(skill, taken ? { ...next, name: skill.name } : next, { updatedAt: now })
+      rewritten.push(skill.id)
+      continue
+    }
+    let clean
+    try {
+      clean = normalizeSkillInput(row)
+    } catch {
+      continue
+    }
+    const key = `${programKey(clean.program)}::${skillKey(clean.name)}`
+    if (
+      toolkit.skills.some((item) => `${programKey(item.program)}::${skillKey(item.name)}` === key)
+    ) {
+      continue
+    }
+    const skill = { id: makeId(), ...clean, createdAt: now, updatedAt: now, source: 'brief' }
+    toolkit.skills.push(skill)
+    added.push(skill.id)
+  }
+  for (const name of Array.isArray(programs) ? programs : []) {
+    const key = programKey(name)
+    if (key) toolkit.lastBriefAt[key] = now
+  }
+  writeStore(store)
+  return { added, merged, rewritten }
+}
+
+/** A skill made by hand from the binder. */
+export function addToolkitSkill(input = {}) {
+  const store = readStore()
+  const toolkit = toolkitOf(store)
+  const clean = normalizeSkillInput(input)
+  const now = Date.now()
+  const skill = { id: makeId(), ...clean, createdAt: now, updatedAt: now, source: 'manual' }
+  toolkit.skills.push(skill)
+  toolkit.dismissed = toolkit.dismissed.filter(
+    (item) =>
+      !(programKey(item.program) === programKey(clean.program) && item.key === skillKey(clean.name))
+  )
+  writeStore(store)
+  return structuredClone(skill)
+}
+
+export function updateToolkitSkill(id, patch = {}) {
+  const store = readStore()
+  const toolkit = toolkitOf(store)
+  const skill = toolkit.skills.find((item) => item.id === id)
+  if (!skill) throw new Error('Habilidad no encontrada')
+  const clean = normalizeSkillInput(patch, skill)
+  Object.assign(skill, clean, { updatedAt: Date.now() })
+  writeStore(store)
+  return structuredClone(skill)
+}
+
+/** Delete a skill. It is remembered so a later reply does not bring it back. */
+export function deleteToolkitSkill(id) {
+  const store = readStore()
+  const toolkit = toolkitOf(store)
+  const skill = toolkit.skills.find((item) => item.id === id)
+  if (!skill) return false
+  toolkit.skills = toolkit.skills.filter((item) => item.id !== id)
+  const key = skillKey(skill.name)
+  const program = programKey(skill.program)
+  if (!toolkit.dismissed.some((item) => programKey(item.program) === program && item.key === key)) {
+    toolkit.dismissed.push({ program, key })
+  }
+  writeStore(store)
+  return true
+}
+
 export function listDecks() {
   const store = readStore()
   return (store.decks || [])
@@ -2388,7 +2555,8 @@ export function deleteSource(id) {
   }
   writeStore(store)
   for (const findingId of touched) emitNoteWrite({ op: 'upsert', id: findingId })
-  for (const collectionId of changedCollections) emitCollectionWrite({ op: 'upsert', id: collectionId })
+  for (const collectionId of changedCollections)
+    emitCollectionWrite({ op: 'upsert', id: collectionId })
   emitSourceWrite({ op: 'delete', source: structuredClone(removed) })
   return { removed: structuredClone(removed), noteCount: touched.length }
 }
@@ -2422,7 +2590,10 @@ export function setSourcePosition(id, { positionSec, durationSec } = {}) {
   if (Number.isFinite(duration) && duration > 0) source.durationSec = Math.round(duration)
   source.lastOpenedAt = Date.now()
   writeStore(store, { debounce: true })
-  return { lastPositionSec: source.lastPositionSec ?? null, durationSec: source.durationSec ?? null }
+  return {
+    lastPositionSec: source.lastPositionSec ?? null,
+    durationSec: source.durationSec ?? null
+  }
 }
 
 /** Add or remove a screenshot kept with a link (Instagram stories, private posts). */
@@ -2493,7 +2664,8 @@ export function upsertSourceCollection(payload = {}) {
     const drop = new Set(payload.remove.map(String))
     items = items.filter((item) => !drop.has(item.sourceId))
   }
-  if (payload.move?.sourceId) items = moveCollectionItem(items, payload.move.sourceId, payload.move.to)
+  if (payload.move?.sourceId)
+    items = moveCollectionItem(items, payload.move.sourceId, payload.move.to)
   if (payload.caption?.sourceId) {
     items = items.map((item) =>
       item.sourceId === payload.caption.sourceId ? { ...item, note: payload.caption.note } : item
@@ -2626,6 +2798,85 @@ export function restoreCalendarClass(record) {
   const list = calendarList(store)
   const existing = list.find((item) => item.id === record.id)
   const next = normalizeClass(record, existing)
+  if (existing) Object.assign(existing, next)
+  else list.push(next)
+  writeStore(store)
+  return structuredClone(next)
+}
+
+// ---------------------------------------------------------------------------
+// Day log: what was studied, one record per computer per month. This computer writes only
+// its own records; the others arrive from Notion.
+
+let dayLogWriteHook = null
+
+export function setDayLogWriteHook(fn) {
+  dayLogWriteHook = typeof fn === 'function' ? fn : null
+}
+
+function dayLogList(store) {
+  if (!Array.isArray(store.dayLogs)) store.dayLogs = []
+  return store.dayLogs
+}
+
+export function listDayLogs() {
+  return structuredClone(dayLogList(readStore()))
+}
+
+/** Every stored day log, for sync scans. Callers must not mutate the records. */
+export function readDayLogList() {
+  return dayLogList(readStore())
+}
+
+export function readDayLog(id) {
+  const found = dayLogList(readStore()).find((item) => item.id === id)
+  return found ? structuredClone(found) : null
+}
+
+/**
+ * Change this computer's log for the month of `at`. `mutate(log)` returns true when it
+ * recorded something; nothing is written otherwise.
+ */
+export function recordDayLog(installId, at, mutate) {
+  if (!installId) return null
+  const store = readStore()
+  const list = dayLogList(store)
+  const month = monthKey(at)
+  let log = list.find((item) => item.installId === installId && item.month === month)
+  const created = !log
+  if (!log) log = emptyDayLog(installId, month)
+  if (!mutate(log)) return null
+  if (created) list.push(log)
+  writeStore(store)
+  if (noteWriteSuppress === 0 && dayLogWriteHook) dayLogWriteHook({ op: 'upsert', id: log.id })
+  return structuredClone(log)
+}
+
+/** Set a day log's Notion cursor without queueing another sync. */
+export function writeDayLogNotion(id, notion) {
+  const store = readStore()
+  const found = dayLogList(store).find((item) => item.id === id)
+  if (!found) return null
+  found.notion = notion
+  writeStore(store)
+  return structuredClone(found)
+}
+
+/** Put a day log from Notion in place (another computer's, or this one's after a reinstall). */
+export function restoreDayLog(id, body, notion) {
+  const parsed = dayLogFromBody(body)
+  if (!parsed) return null
+  const store = readStore()
+  const list = dayLogList(store)
+  const existing = list.find((item) => item.id === id)
+  const next = {
+    id,
+    installId: parsed.installId,
+    month: parsed.month,
+    days: parsed.days,
+    updatedAt: Date.now(),
+    notion
+  }
   if (existing) Object.assign(existing, next)
   else list.push(next)
   writeStore(store)

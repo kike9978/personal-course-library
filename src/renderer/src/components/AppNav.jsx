@@ -1,4 +1,5 @@
 import {
+  Gem,
   BookOpenText,
   CalendarDays,
   Flag,
@@ -19,7 +20,8 @@ export const NAV_ITEMS = [
   { id: 'calendar', label: 'Calendario', icon: CalendarDays },
   { id: 'cierres', label: 'Cierres', icon: Flag },
   { id: 'playlists', label: 'Listas', icon: ListVideo },
-  { id: 'flashcards', label: 'Tarjetas', icon: GalleryVerticalEnd }
+  { id: 'flashcards', label: 'Tarjetas', icon: GalleryVerticalEnd },
+  { id: 'toolkit', label: 'Habilidades', icon: Gem }
 ]
 
 /**

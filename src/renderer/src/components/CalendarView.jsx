@@ -37,6 +37,7 @@ import {
   nowAndNext,
   startsIn
 } from '../../../shared/calendarClasses.js'
+import { playedByCourse, weekDateKeys } from '../../../shared/dayLog.js'
 
 const HOUR_PX = 44
 const MIN_PX = HOUR_PX / 60
@@ -67,7 +68,7 @@ function nowMinute() {
   return now.getHours() * 60 + now.getMinutes()
 }
 
-function TrayCourse({ course, totals, projects, onDragStart, onDragEnd }) {
+function TrayCourse({ course, totals, playedSec, projects, onDragStart, onDragEnd }) {
   const { ref, coverSrc, onCoverError } = useCoverImage(
     course.path,
     course.hasCover,
@@ -94,6 +95,11 @@ function TrayCourse({ course, totals, projects, onDragStart, onDragEnd }) {
         <div className="min-w-0 flex-1">
           <p className="m-0 truncate text-sm font-semibold text-ink">{course.title}</p>
           <p className="m-0 truncate text-xs text-ink-soft">{label || 'Sin clases en la semana'}</p>
+          {playedSec >= 60 ? (
+            <p className="m-0 truncate text-xs text-teal">
+              {formatDuration(Math.round(playedSec / 60))} vistos esta semana
+            </p>
+          ) : null}
         </div>
         <PlayCircle className="size-4 shrink-0 text-teal" aria-label="Ver" />
       </div>
@@ -485,6 +491,15 @@ function CalendarView({ courses, onNavigate, onOpenCourse }) {
     }
   }, [])
 
+  const [dayLogs, setDayLogs] = useState([])
+  const loadDayLogs = useCallback(async () => {
+    try {
+      setDayLogs((await window.api.listDayLogs?.()) || [])
+    } catch {
+      // Played time is a hint; the calendar works without it.
+    }
+  }, [])
+
   const loadProjects = useCallback(async () => {
     try {
       setProjects((await window.api.listAllProjects()) || [])
@@ -496,13 +511,16 @@ function CalendarView({ courses, onNavigate, onOpenCourse }) {
   useEffect(() => {
     void loadClasses()
     void loadProjects()
+    void loadDayLogs()
     const offClasses = window.api.onCalendarChanged?.(() => void loadClasses())
     const offProjects = window.api.onProjectsChanged?.(() => void loadProjects())
+    const offDayLog = window.api.onDayLogChanged?.(() => void loadDayLogs())
     return () => {
       offClasses?.()
       offProjects?.()
+      offDayLog?.()
     }
-  }, [loadClasses, loadProjects])
+  }, [loadClasses, loadProjects, loadDayLogs])
 
   useEffect(() => {
     const timer = setInterval(
@@ -529,6 +547,12 @@ function CalendarView({ courses, onNavigate, onOpenCourse }) {
   )
 
   const totals = useMemo(() => weeklyMinutes(classes), [classes])
+  // Every computer's log, this Monday to Sunday.
+  const playedThisWeek = useMemo(
+    () => playedByCourse(dayLogs, weekDateKeys(new Date())),
+    // `now.day` changes at midnight, so a new week starts on Monday.
+    [dayLogs, now.day]
+  )
   const weekTotal = useMemo(
     () => classes.reduce((sum, cls) => sum + (Number(cls.minutes) || 0), 0),
     [classes]
@@ -841,6 +865,7 @@ function CalendarView({ courses, onNavigate, onOpenCourse }) {
                   key={course.path}
                   course={course}
                   totals={totals[keyOf(course.path)]}
+                  playedSec={playedThisWeek[keyOf(course.path)] || 0}
                   projects={schedulableProjects(projects, course.path)}
                   onDragStart={onTrayDragStart}
                   onDragEnd={onTrayDragEnd}

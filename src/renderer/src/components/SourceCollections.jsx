@@ -7,7 +7,10 @@ import {
   LayoutGrid,
   List,
   Pencil,
+  Pin,
   Play,
+  Sparkles,
+  Wand2,
   Plus,
   Trash2,
   X
@@ -15,7 +18,13 @@ import {
 import { NoteBody } from './NoteEditor'
 import { KindIcon, Thumb, formatDuration } from './sourceVisuals'
 import { askConfirm } from '../utils/askConfirm'
-import { collectionDuration, collectionEntries, nextToPlay } from '../../../shared/collections.js'
+import {
+  collectionDuration,
+  collectionEntries,
+  freezeSmart,
+  nextToPlay
+} from '../../../shared/collections.js'
+import { CollectionBuilder, SimilarLinks, SmartRuleForm } from './CollectionBuilder'
 import { formatNoteTimestamp } from '../../../shared/knowledgeGraph.js'
 import { sourceKindLabel } from '../../../shared/sources.js'
 import { cn } from '../ui/cn'
@@ -201,8 +210,10 @@ export function SaveToCollectionMenu({ sourceIds, collections, className, onDone
 }
 
 /** All collections as cards. */
-export function CollectionsHome({ collections, sources, onOpen }) {
+export function CollectionsHome({ collections, sources, topics = [], onOpen }) {
   const [creating, setCreating] = useState(false)
+  // false | 'chat' | 'quick'
+  const [building, setBuilding] = useState(false)
   const [title, setTitle] = useState('')
   const create = async () => {
     const name = title.trim()
@@ -215,7 +226,16 @@ export function CollectionsHome({ collections, sources, onOpen }) {
   }
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex items-center gap-2">
+      {building ? (
+        <CollectionBuilder
+          sources={sources}
+          collections={collections}
+          topics={topics}
+          initialTab={building}
+          onClose={() => setBuilding(false)}
+        />
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
         {creating ? (
           <form
             className="flex w-full max-w-[26rem] gap-2"
@@ -240,10 +260,30 @@ export function CollectionsHome({ collections, sources, onOpen }) {
             </button>
           </form>
         ) : (
-          <button type="button" className={btnPrimary} onClick={() => setCreating(true)}>
-            <Plus aria-hidden="true" className="size-4" />
-            Nueva colección
-          </button>
+          <>
+            <button
+              type="button"
+              className={btnPrimary}
+              title="Dile a tu chat qué quieres: propone varias colecciones que se llenan solas y pone temas a lo que no tenga"
+              onClick={() => setBuilding('chat')}
+            >
+              <Sparkles aria-hidden="true" className="size-4" />
+              Colecciones inteligentes
+            </button>
+            <button type="button" className={btnGhost} onClick={() => setCreating(true)}>
+              <Plus aria-hidden="true" className="size-4" />
+              Nueva colección
+            </button>
+            <button
+              type="button"
+              className={btnGhost}
+              title="Agrupa al momento los enlaces que aún no están en ninguna colección, sin chat"
+              onClick={() => setBuilding('quick')}
+            >
+              <Wand2 aria-hidden="true" className="size-4" />
+              Agrupar rápido
+            </button>
+          </>
         )}
       </div>
       {collections.length ? (
@@ -268,6 +308,7 @@ export function CollectionsHome({ collections, sources, onOpen }) {
                     {collection.title}
                   </p>
                   <p className="m-0 text-xs text-ink-soft">
+                    {collection.smart ? 'Inteligente · ' : ''}
                     {collection.layout === 'board' ? 'Tablero' : 'Lista'} · {entries.length}{' '}
                     {entries.length === 1 ? 'enlace' : 'enlaces'}
                     {duration ? ` · ${formatDuration(duration)}` : ''}
@@ -372,6 +413,7 @@ function useReorder(onMove) {
  */
 export function CollectionPage({
   collection,
+  collections = [],
   sources,
   topics,
   selectedId,
@@ -397,6 +439,9 @@ export function CollectionPage({
       (!topicId || (entry.source.topicIds || []).includes(topicId))
   )
   const filtered = Boolean(kind || topicId)
+  const smart = Boolean(collection.smart)
+  const [editingRule, setEditingRule] = useState(false)
+  const movable = (entry) => !filtered && !entry.matched
   const duration = collectionDuration(entries)
   const next = nextToPlay(entries)
 
@@ -558,6 +603,32 @@ export function CollectionPage({
                 Tablero
               </button>
             </div>
+            {smart ? (
+              <>
+                <button
+                  type="button"
+                  className={cn(btnQuiet, btnCompact)}
+                  aria-pressed={editingRule}
+                  onClick={() => setEditingRule((value) => !value)}
+                >
+                  <Sparkles aria-hidden="true" className="size-3.5" />
+                  Editar regla
+                </button>
+                <button
+                  type="button"
+                  className={cn(btnQuiet, btnCompact)}
+                  title="Guarda lo que hay ahora como una colección normal"
+                  onClick={async () => {
+                    const frozen = freezeSmart(collection, sources)
+                    await update({ smart: null, items: frozen.items })
+                    toast.success('Ahora es una colección fija')
+                  }}
+                >
+                  <Pin aria-hidden="true" className="size-3.5" />
+                  Convertir en fija
+                </button>
+              </>
+            ) : null}
             <button
               type="button"
               className={cn(btnDanger, btnCompact, 'ml-auto')}
@@ -569,6 +640,18 @@ export function CollectionPage({
           </div>
         </div>
       </header>
+      {smart && editingRule ? (
+        <div className={cn(card, 'flex flex-col gap-2 p-4')}>
+          <p className="m-0 text-sm text-ink-soft">
+            Entran solas las fuentes que cumplen todo lo marcado. Las fijadas a mano van primero.
+          </p>
+          <SmartRuleForm
+            value={collection.smart}
+            topics={topics}
+            onChange={(rule) => update({ smart: rule })}
+          />
+        </div>
+      ) : null}
 
       {entries.length ? (
         <div className="flex flex-wrap items-center gap-1.5">
@@ -618,7 +701,7 @@ export function CollectionPage({
             return (
               <div
                 key={entry.sourceId}
-                {...(filtered ? {} : dragProps(entry.sourceId, index))}
+                {...(movable(entry) ? dragProps(entry.sourceId, index) : {})}
                 className={cn(
                   card,
                   'group relative mb-3 cursor-pointer break-inside-avoid overflow-hidden',
@@ -643,14 +726,15 @@ export function CollectionPage({
                     iconOnly,
                     'absolute top-2 right-2 bg-surface/90 opacity-0 group-hover:opacity-100 focus:opacity-100'
                   )}
-                  aria-label="Quitar de la colección"
-                  title="Quitar de la colección"
+                  aria-label={entry.matched ? 'Fijar en la colección' : 'Quitar de la colección'}
+                  title={entry.matched ? 'Fijar en la colección' : 'Quitar de la colección'}
                   onClick={(event) => {
                     event.stopPropagation()
-                    remove(entry)
+                    if (entry.matched) update({ add: [entry.sourceId] })
+                    else remove(entry)
                   }}
                 >
-                  <X aria-hidden="true" />
+                  {entry.matched ? <Pin aria-hidden="true" /> : <X aria-hidden="true" />}
                 </button>
               </div>
             )
@@ -666,7 +750,7 @@ export function CollectionPage({
             return (
               <li
                 key={entry.sourceId}
-                {...(filtered ? {} : dragProps(entry.sourceId, index))}
+                {...(movable(entry) ? dragProps(entry.sourceId, index) : {})}
                 className={cn(
                   'group flex cursor-pointer items-center gap-3 rounded-md border border-transparent px-2 py-1.5 hover:bg-surface',
                   entry.sourceId === selectedId && 'border-ink/8 bg-surface shadow-card',
@@ -674,7 +758,7 @@ export function CollectionPage({
                 )}
                 onClick={() => onSelect(entry.sourceId)}
               >
-                {!filtered ? (
+                {movable(entry) ? (
                   <GripVertical
                     aria-hidden="true"
                     className="size-4 shrink-0 cursor-grab text-ink-faint opacity-0 group-hover:opacity-100"
@@ -714,20 +798,35 @@ export function CollectionPage({
                 <button
                   type="button"
                   className={cn(iconOnly, 'opacity-0 group-hover:opacity-100 focus:opacity-100')}
-                  aria-label="Quitar de la colección"
-                  title="Quitar de la colección"
+                  aria-label={entry.matched ? 'Fijar en la colección' : 'Quitar de la colección'}
+                  title={entry.matched ? 'Fijar en la colección' : 'Quitar de la colección'}
                   onClick={(event) => {
                     event.stopPropagation()
-                    remove(entry)
+                    if (entry.matched) update({ add: [entry.sourceId] })
+                    else remove(entry)
                   }}
                 >
-                  <X aria-hidden="true" />
+                  {entry.matched ? <Pin aria-hidden="true" /> : <X aria-hidden="true" />}
                 </button>
               </li>
             )
           })}
         </ol>
       )}
+
+      {!smart && entries.length ? (
+        <div className="border-t border-ink/8 pt-4">
+          <SimilarLinks
+            sources={sources}
+            collections={collections}
+            topics={topics}
+            seedIds={entries.map((entry) => entry.sourceId)}
+            exclude={entries.map((entry) => entry.sourceId)}
+            onAdd={(id) => update({ add: [id] })}
+            onOpen={onSelect}
+          />
+        </div>
+      ) : null}
 
       {notes.length ? (
         <section className="flex flex-col gap-2 border-t border-ink/8 pt-4">

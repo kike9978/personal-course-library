@@ -538,3 +538,206 @@ describe('collections', async () => {
     assert.equal(collectionFromBody('{"x":1}'), null)
   })
 })
+
+describe('smart builder', async () => {
+  const { clusterOf, neighborhoodOf } = await import('./playlistSemantic.js')
+  const {
+    freezeSmart,
+    matchesSmartRule,
+    resolvedItems,
+    sourceDocument,
+    sourceDocuments,
+    unfiledSources
+  } = await import('./collections.js')
+  const { buildCollectionBrief, looksLikeCollectionReply, parseCollectionBrief } =
+    await import('./collectionBrief.js')
+  const { parsePlaylistBrief } = await import('./playlistBrief.js')
+  const mk = (id, title, kind = 'article', extra = {}) => ({
+    id,
+    title,
+    kind,
+    status: 'inbox',
+    topicIds: [],
+    addedAt: 1,
+    ...extra
+  })
+  const links = [
+    mk('8', 'Watercolor and sculpting brushes'),
+    mk('1', 'Watercolor portrait techniques'),
+    mk('2', 'Watercolor landscape washes'),
+    mk('3', 'Watercolor brushes review'),
+    mk('4', 'Blender sculpting basics', 'youtube'),
+    mk('5', 'Blender sculpting hair', 'youtube'),
+    mk('6', 'Blender sculpting faces', 'youtube'),
+    mk('7', 'Sourdough bread recipe')
+  ]
+  const docs = sourceDocuments(links)
+  const byId = (id) => links.find((link) => link.id === id)
+  const firstThree = ['1', '2', '3'].map(byId)
+  const opts = { keyOf: (s) => s.id, docOf: (s) => docs.get(s.id), titleOf: (s) => s.title }
+
+  it('leaves site names out of a link document', () => {
+    const doc = sourceDocument({ title: 'Chiaroscuro - Wikipedia', author: 'YouTube' })
+    assert.equal(/wikipedia|youtube/i.test(doc), false)
+  })
+
+  it('groups links by subject and leaves loners apart', () => {
+    const { groups, rest } = clusterOf(links, {
+      ...opts,
+      maxGroups: 8,
+      minSize: 2,
+      prefer: 'common'
+    })
+    const sets = groups.map((g) =>
+      g.items
+        .map((s) => s.id)
+        .sort()
+        .join('')
+    )
+    // The broad subject wins over a word two links happen to share ("brushes").
+    assert.ok(sets.includes('1238'))
+    assert.ok(sets.includes('456'))
+    assert.deepEqual(
+      rest.map((s) => s.id),
+      ['7']
+    )
+  })
+
+  it('finds similar links', () => {
+    const near = neighborhoodOf(links, { ...opts, seedKey: '4' }).items.map((s) => s.id)
+    assert.equal(near[0], '4')
+    assert.ok(near.includes('5') && near.includes('6'))
+    assert.equal(near.includes('7'), false)
+  })
+
+  it('fills a smart collection from its rule, pinned items first, and freezes it', () => {
+    const rule = { kinds: ['youtube'], topicIds: [] }
+    assert.equal(matchesSmartRule(byId('4'), rule), true)
+    assert.equal(matchesSmartRule(byId('1'), rule), false)
+    assert.equal(
+      matchesSmartRule(
+        mk('x', 'Old', 'youtube', { addedAt: 0 }),
+        { addedWithinDays: 1 },
+        2 * 86_400_000
+      ),
+      false
+    )
+    const collection = { smart: rule, items: [{ sourceId: '7', note: 'a mano' }] }
+    const items = resolvedItems(collection, links)
+    assert.deepEqual(
+      items.map((i) => i.sourceId),
+      ['7', '4', '5', '6']
+    )
+    const frozen = freezeSmart(collection, links)
+    assert.equal(frozen.smart, null)
+    assert.deepEqual(
+      frozen.items.map((i) => i.sourceId),
+      ['7', '4', '5', '6']
+    )
+    assert.deepEqual(unfiledSources(links, [collection]).length, links.length)
+  })
+
+  it('reads a collection brief answer and rejects a course answer', () => {
+    const brief = buildCollectionBrief({
+      sources: firstThree,
+      collections: [{ id: 'c1', title: 'Arte', items: [] }]
+    })
+    assert.ok(brief.includes('L1 | article | Watercolor portrait techniques'))
+    const reply = JSON.stringify({
+      brief: 'fuentes',
+      collections: [
+        {
+          title: 'Acuarela',
+          layout: 'board',
+          items: [{ ref: 'L1', note: 'base' }, { ref: 'L2' }, { ref: 'L9' }]
+        }
+      ],
+      add: [{ id: 'c1', items: [{ ref: 'L3' }] }]
+    })
+    assert.equal(looksLikeCollectionReply(reply), true)
+    const parsed = parseCollectionBrief(reply, firstThree, {
+      collections: [{ id: 'c1', title: 'Arte', items: [] }]
+    })
+    assert.equal(parsed.ok, true)
+    assert.deepEqual(parsed.create[0].items, [
+      { sourceId: '1', note: 'base' },
+      { sourceId: '2', note: '' }
+    ])
+    assert.equal(parsed.create[0].layout, 'board')
+    assert.deepEqual(parsed.add, [
+      { id: 'c1', title: 'Arte', items: [{ sourceId: '3', note: '' }] }
+    ])
+    assert.equal(parsed.skips.length, 1)
+    const course = parseCollectionBrief(
+      JSON.stringify({ lists: [{ title: 'x', courses: [] }] }),
+      links
+    )
+    assert.equal(course.ok, false)
+    assert.match(course.error, /cursos/)
+  })
+
+  it('the course builder rejects a collection answer', () => {
+    const result = parsePlaylistBrief(JSON.stringify({ brief: 'fuentes', collections: [] }), [])
+    assert.equal(result.ok, false)
+    assert.match(result.error, /colecciones de Fuentes/)
+  })
+})
+
+describe('chat brief: topics and smart collections', async () => {
+  const { buildCollectionBrief, parseCollectionBrief } = await import('./collectionBrief.js')
+  const links = [
+    { id: 'a', title: 'Blender sculpting hair', kind: 'youtube', topicIds: [] },
+    { id: 'b', title: 'Watercolor skies', kind: 'instagram', topicIds: ['t1'] },
+    { id: 'c', title: 'Sourdough starter', kind: 'article', topicIds: [] }
+  ]
+  const topics = [{ id: 't1', title: 'acuarela' }]
+
+  it('sends the person’s words, existing topics, and marks untagged links', () => {
+    const brief = buildCollectionBrief({ sources: links, topics, details: 'separa 3D de pintura' })
+    assert.ok(brief.includes('separa 3D de pintura'))
+    assert.ok(brief.includes('L1 | youtube | Blender sculpting hair | - | NONE'))
+    assert.ok(brief.includes('L2 | instagram | Watercolor skies | - | acuarela'))
+    assert.ok(brief.includes('Topics already in use'))
+    assert.ok(brief.includes('(2 links)'))
+  })
+
+  it('reads topics only for untagged links, and smart collections by topic name', () => {
+    const reply = JSON.stringify({
+      brief: 'fuentes',
+      topics: [
+        { ref: 'L1', topics: ['Escultura 3D', 'blender', 'blender'] },
+        { ref: 'L2', topics: ['otra cosa'] },
+        { ref: 'L3', topics: ['pan'] }
+      ],
+      collections: [
+        {
+          title: 'Escultura',
+          layout: 'list',
+          smart: { topics: ['Escultura 3D'], kinds: ['youtube', 'nope'] }
+        },
+        { title: 'Cocina', layout: 'board', items: [{ ref: 'L3' }] },
+        { title: 'Vacía', items: [] }
+      ]
+    })
+    const parsed = parseCollectionBrief(reply, links)
+    assert.equal(parsed.ok, true)
+    assert.deepEqual(parsed.topics, [
+      { sourceId: 'a', titles: ['Escultura 3D', 'blender'] },
+      { sourceId: 'c', titles: ['pan'] }
+    ])
+    assert.deepEqual(parsed.create[0].smart, { topicTitles: ['Escultura 3D'], kinds: ['youtube'] })
+    assert.deepEqual(parsed.create[0].items, [])
+    assert.equal(parsed.create[1].smart, null)
+    assert.equal(parsed.create.length, 2)
+  })
+
+  it('accepts an answer that only brings topics', () => {
+    const parsed = parseCollectionBrief(
+      JSON.stringify({ brief: 'fuentes', topics: [{ ref: 'L1', topics: ['3d'] }] }),
+      links
+    )
+    assert.equal(parsed.ok, true)
+    assert.equal(parsed.create.length, 0)
+    assert.equal(parsed.topics.length, 1)
+  })
+})

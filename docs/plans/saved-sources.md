@@ -2,7 +2,7 @@
 
 **App:** Catálogo de cursos (personal-course-library)  
 **Date:** 2026-11-26  
-**Status:** Phases 1, 2, 2b, 2c, 3 and 4 built (2026-11-26). Phase 2c checked against a live Notion database. Phase 2b checked up to Instagram's login page; a real sign-in is left to the user. Phases 5–6 proposed.  
+**Status:** Phases 1, 2, 2b, 2c, 3, 4 and 5 built (2026-11-26). Phase 2c checked against a live Notion database. Phase 2b checked up to Instagram's login page; a real sign-in is left to the user. Phase 6 proposed.  
 **Goal:** Let a YouTube video, an article, or an Instagram post become a place in the knowledge base, the same way a lesson is. Notes taken on a link are ordinary findings. They carry topics, show up in Anotaciones and the graph, sync to Notion, and feed flashcards.
 
 ---
@@ -444,6 +444,34 @@ For sources:
 - **Brief:** copy a brief of selected sources to the clipboard, paste the assistant's answer back, review the proposed collections and placements, then apply.
 
 **Smart collections (rule-based).** Optional `smart` field on a collection: `{ topicIds, kinds, status, addedWithinDays, text }`. A smart collection fills itself from those filters and updates when sources change. Manual items can still be pinned on top. **Convertir en fija** freezes the current result into a normal collection.
+
+**As built (2026-11-26)**
+
+- **Engine.** `playlistSemantic.js` now has `neighborhoodOf` and `clusterOf`, which work on any item given `keyOf` and `docOf`. `semanticNeighborhood` and `clusterCourses` are thin wrappers, and their tests are unchanged and pass.
+  - `clusterOf` takes `prefer: 'common'` for links, which groups a big pile by its broad subject, and `minSize`, which sets loners apart instead of merging them into the biggest group.
+  - Course behaviour is the same, except that groups beyond the fourth now join the first group instead of being dropped.
+- **Link document** (`sourceDocument` in `collections.js`): title (twice), author, topic names, short notes in collections, and the first lines of its notes. Site words like Wikipedia and YouTube are stripped, so pages from the same site don't look alike.
+- **Builder** (`CollectionBuilder.jsx`), opened from **Organizar fuentes** in Colecciones:
+  - **Agrupar la bandeja** groups links that are in no collection. Each proposal can be renamed, switched between Lista and Tablero, trimmed or skipped. Nothing is saved until **Crear**.
+  - **Encargo para tu chat** copies a brief (links as L1, L2…; existing collections by id) and reads the answer back. It uses brief kind `'collections'`, apart from course briefs.
+  - Answers carry `"brief": "fuentes"`. The course parser rejects them with a message pointing to Fuentes, and the collection parser rejects course answers the same way.
+- **Parecidas** appears in the link panel and on plain collections, with **Añadir**.
+- **Smart collections, made by the person's chat** (revised 2026-11-26, after feedback that a rule form asked too much):
+  - **Colecciones inteligentes** is the main action in Colecciones. It opens the builder on **Con tu chat**: one free-text box ("qué quieres, con tus palabras") and one **Copiar encargo** button.
+  - The brief sends every link, marks untagged ones `NONE`, and lists existing topic names to reuse. One answer does three jobs:
+    - `topics` for untagged links. Links that already have topics are never rewritten.
+    - Several `collections`, preferably `smart` (by topic names and optional kinds) so later links join on their own, or hand-picked `items`.
+    - `add` to existing collections.
+  - The answer is read as soon as it is copied (clipboard on focus) or pasted.
+  - One review: "Temas para N enlaces · K temas nuevos" (accept all, or one by one), then each proposal with its smart rule and how many links it holds now.
+  - **Aplicar** creates missing topics (reusing existing names regardless of case), fills them in on the links, and creates the collections.
+  - The rule form (`SmartRuleForm`) stays only behind **Editar regla** on a smart collection. Pinned items come first, then matches, newest first, and matches can be pinned. **Convertir en fija** freezes one. The rule syncs to Notion in the collection's text.
+  - **Agrupar rápido** is the local grouping, with no chat.
+- **Checked in the app:**
+  - 30 mixed links grouped into 6 collections matching their subjects, with 5 loners left alone and course Listas untouched
+  - the brief round trip, including rejecting a course answer
+  - a smart collection picked up a newly tagged video, and freezing it worked
+  - chat flow with 30 untagged links: all got topics, an existing topic was reused, 4 smart collections and 1 hand-picked one were made, and a later video tagged with one of those topics joined its collection on its own
 
 **Done when**
 

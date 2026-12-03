@@ -14,6 +14,8 @@ const SKIP_ALREADY = 'Ya está en la lista.'
 const SKIP_NOT_OBJECT = 'La fila no es un objeto.'
 const SKIP_UNKNOWN_LIST = 'Esa lista no está en el tablero.'
 const EXAMPLE_ONLY = 'La respuesta sigue siendo el ejemplo del encargo.'
+const COLLECTION_REPLY =
+  'Esa respuesta es de colecciones de Fuentes, no de cursos. Pégala en el constructor de Fuentes.'
 
 const EXAMPLE_TITLE = 'A short path toward the goal'
 const EXAMPLE_PATH_2 = 'Another subject in the catalog'
@@ -478,6 +480,9 @@ export function parsePlaylistBrief(
   if (!fact(text)) return empty
   const value = extractJsonValue(text)
   if (value == null || typeof value !== 'object' || Array.isArray(value)) return empty
+  if (fact(value.brief) === 'fuentes') {
+    return { ...empty, error: COLLECTION_REPLY }
+  }
 
   const expected = fact(goal)
   const named = fact(value.goal)

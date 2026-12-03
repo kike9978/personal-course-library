@@ -1,4 +1,13 @@
-import { app, shell, BrowserWindow, ipcMain, dialog, protocol, clipboard } from 'electron'
+import {
+  app,
+  shell,
+  BrowserWindow,
+  ipcMain,
+  dialog,
+  protocol,
+  clipboard,
+  powerMonitor
+} from 'electron'
 import { join, extname, basename } from 'path'
 import fs from 'fs'
 import fsPromises from 'fs/promises'
@@ -29,7 +38,8 @@ import {
   generateCourseProps,
   repairCourseProps,
   generateMissingCourseProps,
-  generateCoursePropsBatch
+  generateCoursePropsBatch,
+  readCoursePropsCached
 } from './services/courses.js'
 import { isCourseHidden } from '../shared/courseHide.js'
 import { saveCourseDescription, saveCourseDescriptionBatch } from './services/courseDescription.js'
@@ -85,6 +95,11 @@ import {
   upsertPlaylist,
   deletePlaylist,
   listDecks,
+  getToolkit,
+  saveToolkitRows,
+  addToolkitSkill,
+  updateToolkitSkill,
+  deleteToolkitSkill,
   createDeck,
   deleteDeck,
   setDeckCardKnown,
@@ -109,6 +124,9 @@ import {
   listCalendarClasses,
   upsertCalendarClass,
   deleteCalendarClass,
+  setDayLogWriteHook,
+  listDayLogs,
+  recordDayLog,
   deleteSource,
   deleteSourceCollection,
   listSourceCollections,
@@ -164,6 +182,7 @@ import {
   enqueueNotionClassDelete,
   resolveNotionClassConflict,
   resolveNotionClassDelete,
+  enqueueNotionDayLog,
   enqueueNotionSourceDelete,
   resolveNotionSourceConflict,
   resolveNotionSourceDelete,
@@ -183,6 +202,8 @@ import {
 } from './services/notionDecks.js'
 import { canonicalSourceUrl } from '../shared/sources.js'
 import { startClassAlerts } from './services/classAlerts.js'
+import { getInstallId } from './services/installId.js'
+import { addPlayback, addProjectEvent, addProjectTime } from '../shared/dayLog.js'
 import {
   cacheSourceThumbnail,
   checkSourceLink,
@@ -595,6 +616,53 @@ async function listCatalogCourses() {
   return withAddedDates(all, NEW_COURSE_MS).filter((course) => !isCourseHidden(course))
 }
 
+/** Scan a course and keep its lesson list and total length in the learning store. */
+async function scanAndStoreCurriculum(coursePath) {
+  const tree = await scanCourse(coursePath)
+  const playable = (tree.flatLessons || [])
+    .filter((l) => l.kind === 'video' || l.kind === 'audio')
+    .map((l) => ({ relativePath: l.relativePath, title: l.title, durationSec: l.durationSec }))
+  const before = localProgressSyncKey(coursePath)
+  setCourseCurriculum(coursePath, playable)
+  // A newly known course length travels to the other computers on the progress page.
+  if (localProgressSyncKey(coursePath) !== before) enqueueNotionProgress(coursePath)
+  return tree
+}
+
+/**
+ * Pacing needs each scheduled course's length. Read it in the background for courses that
+ * have a class, are on this computer, and were never scanned here. One at a time.
+ */
+let fillingDurations = null
+function fillClassDurations() {
+  if (fillingDurations) return fillingDurations
+  fillingDurations = (async () => {
+    const courses = [...new Set(listCalendarClasses().map((cls) => cls.course))]
+    for (const course of courses) {
+      if (!course || !readCoursePropsCached(course)) continue
+      if (getCourseProgress(course)?.totalDurationSec) continue
+      try {
+        rememberScan(course, await scanAndStoreCurriculum(course))
+      } catch (error) {
+        console.warn('Could not read the length of', course, error.message)
+      }
+    }
+  })().finally(() => {
+    fillingDurations = null
+  })
+  return fillingDurations
+}
+
+/** A note saved on a project, a status change, or its folder opened: proof of work on it. */
+function recordProjectEvent(coursePath, projectId) {
+  if (!projectId) return
+  const at = Date.now()
+  const saved = recordDayLog(getInstallId(), at, (log) =>
+    addProjectEvent(log, { course: coursePath, projectId, at })
+  )
+  if (saved) broadcastToWindows('daylog-changed', {})
+}
+
 function registerIpcHandlers() {
   setNoteWriteHook((event) => {
     if (event.op === 'delete') enqueueNotionDelete(event.finding)
@@ -620,11 +688,41 @@ function registerIpcHandlers() {
     if (event.op === 'delete') enqueueNotionClassDelete(event.calendarClass)
     else enqueueNotionClassUpsert(event.id)
   })
+  setDayLogWriteHook((event) => enqueueNotionDayLog(event.id))
   // Calendario: weekly classes.
   ipcMain.handle('list-calendar-classes', () => listCalendarClasses())
+  // Day log: what was studied on this computer. Totals add every computer's log.
+  ipcMain.handle('list-day-logs', () => listDayLogs())
+  ipcMain.handle('record-playback', (_event, payload = {}) => {
+    const startedAt = Number(payload.startedAt) || 0
+    const endedAt = Math.min(Number(payload.endedAt) || 0, Date.now())
+    // A flush covers at most a few minutes of play; anything longer is a broken clock.
+    if (!startedAt || endedAt < startedAt || endedAt - startedAt > 30 * 60 * 1000) return false
+    const saved = recordDayLog(getInstallId(), startedAt, (log) =>
+      addPlayback(log, {
+        course: payload.coursePath,
+        playedSec: Math.min(Number(payload.playedSec) || 0, ((endedAt - startedAt) / 1000) * 4 + 5),
+        startedAt,
+        endedAt
+      })
+    )
+    if (saved) broadcastToWindows('daylog-changed', {})
+    return Boolean(saved)
+  })
+  // Sent every PROJECT_BEAT_MS while a project panel is visible and the window has focus.
+  ipcMain.handle('record-project-time', (_event, { coursePath, projectId } = {}) => {
+    if (!projectId || powerMonitor.getSystemIdleTime() > 120) return false
+    const endedAt = Date.now()
+    const saved = recordDayLog(getInstallId(), endedAt, (log) =>
+      addProjectTime(log, { course: coursePath, projectId, startedAt: endedAt - 30_000, endedAt })
+    )
+    if (saved) broadcastToWindows('daylog-changed', {})
+    return Boolean(saved)
+  })
   ipcMain.handle('upsert-calendar-class', (_event, payload = {}) => {
     const saved = upsertCalendarClass(payload)
     broadcastToWindows('calendar-changed', { id: saved.id })
+    if (!payload.id) void fillClassDurations()
     return saved
   })
   ipcMain.handle('delete-calendar-class', (_event, id) => {
@@ -833,11 +931,7 @@ function registerIpcHandlers() {
       rememberScan(key, cached)
       return cached
     }
-    const tree = await scanCourse(coursePath)
-    const playable = (tree.flatLessons || [])
-      .filter((l) => l.kind === 'video' || l.kind === 'audio')
-      .map((l) => ({ relativePath: l.relativePath, title: l.title }))
-    setCourseCurriculum(coursePath, playable)
+    const tree = await scanAndStoreCurriculum(coursePath)
     rememberScan(key, tree)
     return tree
   })
@@ -889,6 +983,9 @@ function registerIpcHandlers() {
   ipcMain.handle('list-notes', (_event, coursePath) => listNotes(coursePath))
   ipcMain.handle('upsert-note', (_event, { coursePath, note }) => {
     const list = upsertNote(coursePath || null, note)
+    const projectId =
+      note?.projectId || (note?.anchors || []).find((anchor) => anchor?.projectId)?.projectId
+    if (projectId) recordProjectEvent(coursePath, projectId)
     broadcastToWindows('notes-changed', { coursePath })
     return list
   })
@@ -1093,13 +1190,27 @@ function registerIpcHandlers() {
 
   ipcMain.handle('list-projects', (_event, coursePath) => listProjects(coursePath))
   ipcMain.handle('list-all-projects', () => listAllProjects())
-  ipcMain.handle('upsert-project', (_event, { coursePath, project }) =>
-    upsertProject(coursePath, project)
-  )
+  ipcMain.handle('upsert-project', (_event, { coursePath, project }) => {
+    const before = project?.id
+      ? listAllProjects().find((item) => item.id === project.id)?.status
+      : null
+    const saved = upsertProject(coursePath, project)
+    if (project?.id && project.status !== undefined && project.status !== before) {
+      recordProjectEvent(coursePath, project.id)
+    }
+    return saved
+  })
   ipcMain.handle('delete-project', (_event, { coursePath, projectId }) =>
     deleteProject(coursePath, projectId)
   )
   ipcMain.handle('list-decks', () => listDecks())
+  ipcMain.handle('get-toolkit', () => getToolkit())
+  ipcMain.handle('toolkit-save-rows', (_event, payload) => saveToolkitRows(payload || {}))
+  ipcMain.handle('toolkit-add-skill', (_event, skill) => addToolkitSkill(skill || {}))
+  ipcMain.handle('toolkit-update-skill', (_event, { id, patch } = {}) =>
+    updateToolkitSkill(id, patch || {})
+  )
+  ipcMain.handle('toolkit-delete-skill', (_event, id) => deleteToolkitSkill(id))
   // Every deck change is pushed to Notion a few seconds later (one way).
   ipcMain.handle('create-deck', (_event, deck) => {
     const saved = createDeck(deck || {})
@@ -1493,6 +1604,7 @@ function registerIpcHandlers() {
   ipcMain.handle('open-project-link', async (_event, { coursePath, projectId }) => {
     const linked = getProjectLinkedPath(coursePath, projectId)
     await openAbsolutePath(linked)
+    recordProjectEvent(coursePath, projectId)
     return { success: true }
   })
 
@@ -1527,6 +1639,7 @@ app.whenReady().then(() => {
       if (!mainWindow.isFocused()) mainWindow.flashFrame(true)
     }
   })
+  setTimeout(() => void fillClassDurations(), 8000)
   // Thumbnails are per computer. Links that came from another one (through Notion) or lost
   // their file get one fetched here, like a first save.
   setTimeout(() => {
@@ -1540,6 +1653,7 @@ app.whenReady().then(() => {
     notifySources: () => broadcastToWindows('sources-changed', {}),
     notifyCollections: () => broadcastToWindows('source-collections-changed', {}),
     notifyCalendar: () => broadcastToWindows('calendar-changed', {}),
+    notifyDayLog: () => broadcastToWindows('daylog-changed', {}),
     notifyCourse: (coursePath, data) =>
       broadcastToWindows('course-updated', {
         coursePath,

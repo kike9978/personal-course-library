@@ -15,6 +15,7 @@ import CierresFeed from './components/CierresFeed'
 import CalendarView from './components/CalendarView'
 import PlaylistCanvas from './components/PlaylistCanvas'
 import FlashcardsView from './components/FlashcardsView'
+import ToolkitView from './components/toolkit/ToolkitView'
 import SourcesView from './components/SourcesView'
 import LibraryHeader from './components/LibraryHeader'
 import AppHeader from './components/AppHeader'
@@ -1144,7 +1145,8 @@ function App() {
           from === 'calendar' ||
           from === 'playlists' ||
           from === 'cierres' ||
-          from === 'flashcards'
+          from === 'flashcards' ||
+          from === 'toolkit'
           ? { mode: from, ...(from === 'annotations' ? origin : null) }
           : null
       )
@@ -1295,6 +1297,7 @@ function App() {
       section === 'playlists' ||
       section === 'cierres' ||
       section === 'flashcards' ||
+      section === 'toolkit' ||
       section === 'sources'
     ) {
       setLibraryStudyMode(section)
@@ -1427,6 +1430,27 @@ function App() {
             setLibraryStudyMode('annotations')
           }}
         />
+      ) : libraryStudyMode === 'toolkit' ? (
+        <ToolkitView
+          courses={courses}
+          onNavigate={navigateApp}
+          onOpenLesson={({ coursePath, lessonRelativePath, timeSec }) => {
+            const course = courses.find((item) => item.path === coursePath)
+            if (!course) {
+              toast.error(courseMissingMessage(courses))
+              return
+            }
+            openCourse(course, { lessonRelativePath, timeSec: timeSec ?? null })
+          }}
+          onOpenNote={(note) => {
+            setAnnotationsCoursePath('')
+            setReturnStudy({
+              mode: 'annotations',
+              note: note?.id ? { id: note.id, coursePath: note.coursePath || null } : null
+            })
+            setLibraryStudyMode('annotations')
+          }}
+        />
       ) : libraryStudyMode === 'playlists' ? (
         <PlaylistCanvas
           courses={courses}
@@ -1447,7 +1471,9 @@ function App() {
                 ? 'Cierres'
                 : returnStudy?.mode === 'calendar'
                   ? 'Calendario'
-                  : 'Biblioteca'
+                  : returnStudy?.mode === 'toolkit'
+                    ? 'Habilidades'
+                    : 'Biblioteca'
           }
           onBack={() => {
             const back = returnStudy

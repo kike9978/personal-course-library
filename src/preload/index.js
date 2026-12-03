@@ -77,6 +77,15 @@ const api = {
     return () => ipcRenderer.removeListener('source-collections-changed', listener)
   },
   listCalendarClasses: () => ipcRenderer.invoke('list-calendar-classes'),
+  listDayLogs: () => ipcRenderer.invoke('list-day-logs'),
+  recordPlayback: (payload) => ipcRenderer.invoke('record-playback', payload || {}),
+  recordProjectTime: (coursePath, projectId) =>
+    ipcRenderer.invoke('record-project-time', { coursePath, projectId }),
+  onDayLogChanged: (callback) => {
+    const listener = (_event, data) => callback(data)
+    ipcRenderer.on('daylog-changed', listener)
+    return () => ipcRenderer.removeListener('daylog-changed', listener)
+  },
   upsertCalendarClass: (payload) => ipcRenderer.invoke('upsert-calendar-class', payload || {}),
   deleteCalendarClass: (id) => ipcRenderer.invoke('delete-calendar-class', id),
   onCalendarAlert: (callback) => {
@@ -137,6 +146,11 @@ const api = {
   deleteProject: (coursePath, projectId) =>
     ipcRenderer.invoke('delete-project', { coursePath, projectId }),
   listDecks: () => ipcRenderer.invoke('list-decks'),
+  getToolkit: () => ipcRenderer.invoke('get-toolkit'),
+  saveToolkitRows: (payload) => ipcRenderer.invoke('toolkit-save-rows', payload || {}),
+  addToolkitSkill: (skill) => ipcRenderer.invoke('toolkit-add-skill', skill || {}),
+  updateToolkitSkill: (id, patch) => ipcRenderer.invoke('toolkit-update-skill', { id, patch }),
+  deleteToolkitSkill: (id) => ipcRenderer.invoke('toolkit-delete-skill', id),
   createDeck: (deck) => ipcRenderer.invoke('create-deck', deck || {}),
   deleteDeck: (deckId) => ipcRenderer.invoke('delete-deck', deckId),
   appendDeckCards: (deckId, cards) => ipcRenderer.invoke('append-deck-cards', { deckId, cards }),

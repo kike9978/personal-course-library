@@ -283,6 +283,10 @@ function viewedAtOf(progress) {
   )
 }
 
+function totalDurationOf(progress) {
+  return Math.max(0, Math.round(Number(progress?.totalDurationSec) || 0))
+}
+
 /** Progress shared between copies. Playback position and the open timestamp stay on this machine. */
 export function progressWire(progress) {
   const lessons = {}
@@ -303,6 +307,10 @@ export function progressWire(progress) {
     payload.excitement = excitement.excitement
     payload.excitementAt = excitement.excitementAt
   }
+  // Length of the whole course, so pacing works on a computer that never opened it.
+  // Only when known, so pages of courses never scanned keep their hash.
+  const total = totalDurationOf(progress)
+  if (total) payload.totalDurationSec = total
   const body = normalizeBody(JSON.stringify(payload))
   return { body }
 }
@@ -327,7 +335,8 @@ export function progressFromBody(body) {
       lastOpenedAt: Math.max(0, Math.round(Number(data.lastOpenedAt) || 0)),
       lastViewedAt: viewedAtOf(data),
       excitement: excitement.excitement,
-      excitementAt: excitement.excitementAt
+      excitementAt: excitement.excitementAt,
+      totalDurationSec: totalDurationOf(data)
     }
   } catch {
     return null
@@ -362,7 +371,8 @@ export function progressTrackKey(progress) {
 export function progressSyncKey(progress) {
   const data = progress?.lessons ? progress : progressFromBody(progress?.body || progress)
   if (!data) return ''
-  const base = `${progressTrackKey(data)}\n${viewSession(viewedAtOf(data))}`
+  const total = totalDurationOf(data)
+  const base = `${progressTrackKey(data)}\n${viewSession(viewedAtOf(data))}${total ? `\nT${total}` : ''}`
   const excitement = excitementOf(data)
   if (!excitement.excitement && !excitement.excitementAt) return base
   return `${base}\n${excitement.excitement}`
@@ -413,7 +423,8 @@ export function mergeCourseProgress(local, remote) {
     lastOpenedAt: Math.max(left.lastOpenedAt || 0, right.lastOpenedAt || 0),
     lastViewedAt: Math.max(viewedAtOf(left), viewedAtOf(right)),
     excitement: excitement.excitement,
-    excitementAt: Math.max(left.excitementAt || 0, right.excitementAt || 0)
+    excitementAt: Math.max(left.excitementAt || 0, right.excitementAt || 0),
+    totalDurationSec: Math.max(totalDurationOf(left), totalDurationOf(right))
   }
 }
 
@@ -670,7 +681,9 @@ export function collectionWire(collection) {
       description: String(collection?.description || ''),
       layout: collection?.layout === 'board' ? 'board' : 'list',
       cover: collection?.cover ? String(collection.cover) : null,
-      items
+      items,
+      // A smart collection's rule; its pinned items are `items`.
+      ...(collection?.smart ? { smart: collection.smart } : {})
     })
   )
   return { title: normalizeTitle(collection?.title) || 'Colección', body }
@@ -684,6 +697,7 @@ export function collectionFromBody(body) {
       description: String(data.description || ''),
       layout: data.layout === 'board' ? 'board' : 'list',
       cover: data.cover ? String(data.cover) : null,
+      smart: data.smart && typeof data.smart === 'object' ? data.smart : null,
       items: data.items
         .filter((item) => item && item.sourceId)
         .map((item) => ({ sourceId: String(item.sourceId), note: String(item.note || '') }))
@@ -1154,9 +1168,6 @@ export function decideSync({ hasRemote, localHash, remoteHash, ackedHash }) {
   return 'relink'
 }
 
-/** A local delete whose page also changed waits. An untouched page is archived. */
-export function decideDelete({ hasRemote, remoteHash, ackedHash }) {
-  if (!hasRemote) return 'drop'
 /**
  * A synced page that is now gone from Notion (another computer deleted it).
  * `remove` drops the local copy when nothing changed here since the last sync.
@@ -1166,6 +1177,9 @@ export function decideRemoteGone({ localHash, ackedHash }) {
   return ackedHash && localHash === ackedHash ? 'remove' : 'create'
 }
 
+/** A local delete whose page also changed waits. An untouched page is archived. */
+export function decideDelete({ hasRemote, remoteHash, ackedHash }) {
+  if (!hasRemote) return 'drop'
   if (ackedHash && remoteHash === ackedHash) return 'archive'
   return 'conflict'
 }

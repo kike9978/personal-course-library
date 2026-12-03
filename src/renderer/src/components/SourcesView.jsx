@@ -21,6 +21,7 @@ import AppHeader from './AppHeader'
 import SourceViewer from './SourceViewer'
 import { KindIcon, Thumb } from './sourceVisuals'
 import { CollectionPage, CollectionsHome, SaveToCollectionMenu } from './SourceCollections'
+import { SimilarLinks } from './CollectionBuilder'
 import { collectionEntries, nextToPlay } from '../../../shared/collections.js'
 import NoteEditor, { NoteBody } from './NoteEditor'
 import ChipAutocomplete from './ChipAutocomplete'
@@ -422,6 +423,8 @@ function SourceNotes({ source, player, onOpenAt }) {
 
 function SourcePanel({
   source,
+  sources = [],
+  onOpenSource,
   topics,
   collections = [],
   viewing,
@@ -595,6 +598,14 @@ function SourcePanel({
           placeholder="Añade un tema…"
         />
         <SourceNotes source={source} player={player} onOpenAt={onOpenAt} />
+        <SimilarLinks
+          sources={sources}
+          collections={collections}
+          topics={topics}
+          seedId={source.id}
+          limit={5}
+          onOpen={onOpenSource}
+        />
         <div className="border-t border-ink/8 pt-4">
           <button type="button" className={cn(btnDanger, btnCompact)} onClick={remove}>
             <Trash2 aria-hidden="true" className="size-3.5" />
@@ -1046,6 +1057,7 @@ function SourcesView({ onNavigate, openTarget }) {
               openCollection ? (
                 <CollectionPage
                   collection={openCollection}
+                  collections={collections}
                   sources={sources}
                   topics={topics}
                   selectedId={selectedId}
@@ -1057,6 +1069,7 @@ function SourcesView({ onNavigate, openTarget }) {
                 <CollectionsHome
                   collections={collections}
                   sources={sources}
+                  topics={topics}
                   onOpen={setOpenCollectionId}
                 />
               )
@@ -1129,6 +1142,8 @@ function SourcesView({ onNavigate, openTarget }) {
           <SourcePanel
             key={selected.id}
             source={selected}
+            sources={sources}
+            onOpenSource={setSelectedId}
             topics={topics}
             collections={collections}
             viewing={Boolean(viewingSource)}

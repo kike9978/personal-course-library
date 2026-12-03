@@ -53,10 +53,7 @@ function fact(value) {
 }
 
 function fold(value) {
-  return fact(value)
-    .normalize('NFKD')
-    .replace(/\p{M}/gu, '')
-    .toLowerCase()
+  return fact(value).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
 }
 
 export function tokens(text) {
@@ -139,45 +136,52 @@ export function cosine(left, right) {
   return dot / (Math.sqrt(leftNorm) * Math.sqrt(rightNorm))
 }
 
-function sharedTitle(courses) {
-  if (!courses.length) return 'Cursos parecidos'
-  if (courses.length === 1) return fact(courses[0].title) || fact(courses[0].path) || 'Cursos parecidos'
+function sharedTitleOf(items, docOf, titleOf, fallback) {
+  if (!items.length) return fallback
+  if (items.length === 1) return fact(titleOf(items[0])) || fallback
   const df = new Map()
-  for (const course of courses) {
-    for (const term of new Set(tokens(courseDocument(course)))) {
+  for (const item of items) {
+    for (const term of new Set(tokens(docOf(item)))) {
       df.set(term, (df.get(term) || 0) + 1)
     }
   }
-  const floor = Math.min(2, courses.length)
+  const floor = Math.min(2, items.length)
   const ranked = [...df.entries()]
     .filter(([, count]) => count >= floor)
     .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length || a[0].localeCompare(b[0]))
   const words = ranked.slice(0, 2).map(([term]) => term.charAt(0).toUpperCase() + term.slice(1))
-  return words.join(' · ') || 'Cursos parecidos'
+  return words.join(' · ') || fallback
 }
 
 /**
- * Courses nearest a sentence, a seed course, or both.
- * The seed stays first. `exclude` paths are left out, including the seed.
+ * Items nearest a sentence, a seed item, or both — for any item with a document.
+ * `keyOf` names an item, `docOf` gives its text, `titleOf` its display name.
+ * The seed stays first. `exclude` keys are left out, including the seed.
  */
-export function semanticNeighborhood(
-  courses,
-  { query = '', seedPath = '', exclude = [], limit = NEIGHBOR_LIMIT } = {}
+export function neighborhoodOf(
+  items,
+  {
+    query = '',
+    seedKey = '',
+    exclude = [],
+    limit = NEIGHBOR_LIMIT,
+    keyOf,
+    docOf,
+    titleOf = keyOf,
+    fallbackTitle = 'Parecidos'
+  } = {}
 ) {
-  const list = (Array.isArray(courses) ? courses : []).filter((course) => fact(course?.path))
+  const list = (Array.isArray(items) ? items : []).filter((item) => fact(keyOf(item)))
   const blocked = new Set((Array.isArray(exclude) ? exclude : []).map((item) => fact(item)))
-  const empty = { title: '', courses: [] }
+  const empty = { title: '', items: [] }
   if (!list.length) return empty
 
-  const docs = list.map((course) => ({ course, vector: termVector(courseDocument(course)) }))
+  const docs = list.map((item) => ({ item, vector: termVector(docOf(item)) }))
   const weights = idfWeights(docs.map((doc) => doc.vector))
-  const weighted = docs.map((doc) => ({
-    course: doc.course,
-    vector: applyIdf(doc.vector, weights)
-  }))
+  const weighted = docs.map((doc) => ({ item: doc.item, vector: applyIdf(doc.vector, weights) }))
 
-  const seed = fact(seedPath)
-  const seedDoc = seed ? weighted.find((doc) => doc.course.path === seed) : null
+  const seed = fact(seedKey)
+  const seedDoc = seed ? weighted.find((doc) => keyOf(doc.item) === seed) : null
   let queryVector = seedDoc && !blocked.has(seed) ? seedDoc.vector : null
   const asked = fact(query)
   if (asked) {
@@ -187,34 +191,68 @@ export function semanticNeighborhood(
   if (!queryVector?.size) return empty
 
   const ranked = weighted
-    .filter((doc) => doc.course.path !== seed && !blocked.has(doc.course.path))
-    .map((doc) => ({ course: doc.course, score: cosine(queryVector, doc.vector) }))
+    .filter((doc) => keyOf(doc.item) !== seed && !blocked.has(keyOf(doc.item)))
+    .map((doc) => ({ item: doc.item, score: cosine(queryVector, doc.vector) }))
     .filter((row) => row.score >= MIN_SCORE)
     .sort(
       (a, b) =>
         b.score - a.score ||
-        fact(a.course.title || a.course.path).localeCompare(fact(b.course.title || b.course.path))
+        fact(titleOf(a.item) || keyOf(a.item)).localeCompare(fact(titleOf(b.item) || keyOf(b.item)))
     )
 
   const cap = Math.max(1, Math.min(NEIGHBOR_LIMIT, Number(limit) || NEIGHBOR_LIMIT))
-  const picked = ranked.slice(0, cap).map((row) => row.course)
+  const picked = ranked.slice(0, cap).map((row) => row.item)
   if (seedDoc && !blocked.has(seed)) {
-    picked.unshift(seedDoc.course)
+    picked.unshift(seedDoc.item)
     if (picked.length > cap) picked.length = cap
   }
   if (!picked.length) return empty
-  return { title: sharedTitle(picked).slice(0, 120), courses: picked }
+  return {
+    title: sharedTitleOf(
+      picked,
+      docOf,
+      (item) => titleOf(item) || keyOf(item),
+      fallbackTitle
+    ).slice(0, 120),
+    items: picked
+  }
 }
 
 /**
- * Split a short list into steps when the courses share more than one subject.
- * Fewer than four courses, or one subject, stays a single step.
+ * Split items into groups by their most distinctive shared word. Fewer than four items, or one
+ * subject, stays a single group. `maxGroups` caps the groups; the rest join the largest.
+ * With `minSize`, groups smaller than that go to `rest` instead of being merged.
  */
-export function clusterCourses(courses) {
-  const list = (Array.isArray(courses) ? courses : []).filter((course) => fact(course?.path))
-  if (list.length < 4) return [{ title: sharedTitle(list).slice(0, 120), courses: list }]
+export function clusterOf(
+  items,
+  {
+    keyOf,
+    docOf,
+    titleOf = keyOf,
+    fallbackTitle = 'Parecidos',
+    maxGroups = 4,
+    minSize = 0,
+    prefer = 'rare'
+  } = {}
+) {
+  const list = (Array.isArray(items) ? items : []).filter((item) => fact(keyOf(item)))
+  const whole = () => ({
+    groups: [
+      {
+        title: sharedTitleOf(
+          list,
+          docOf,
+          (item) => titleOf(item) || keyOf(item),
+          fallbackTitle
+        ).slice(0, 120),
+        items: list
+      }
+    ],
+    rest: []
+  })
+  if (list.length < 4) return whole()
 
-  const docs = list.map((course) => ({ course, terms: new Set(tokens(courseDocument(course))) }))
+  const docs = list.map((item) => ({ item, terms: new Set(tokens(docOf(item))) }))
   const df = new Map()
   for (const doc of docs) {
     for (const term of doc.terms) df.set(term, (df.get(term) || 0) + 1)
@@ -226,19 +264,77 @@ export function clusterCourses(courses) {
         const count = df.get(term) || 0
         return count >= 2 && count < list.length
       })
-      .sort((a, b) => df.get(a) - df.get(b) || b.length - a.length || a.localeCompare(b))
+      .sort(
+        (a, b) =>
+          // 'rare' splits a short list into steps; 'common' gathers a big pile by its broad subject.
+          (prefer === 'common' ? df.get(b) - df.get(a) : df.get(a) - df.get(b)) ||
+          b.length - a.length ||
+          a.localeCompare(b)
+      )
     const key = distinctive[0] || ''
     if (!groups.has(key)) groups.set(key, [])
-    groups.get(key).push(doc.course)
+    groups.get(key).push(doc.item)
   }
 
-  const keyed = [...groups.entries()].filter(([key]) => key)
-  if (keyed.length < 2) return [{ title: sharedTitle(list).slice(0, 120), courses: list }]
+  let keyed = [...groups.entries()].filter(([key]) => key)
+  if (keyed.length < (minSize ? 1 : 2)) return whole()
   keyed.sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
-  const leftovers = groups.get('') || []
-  if (leftovers.length) keyed[0][1].push(...leftovers)
-  return keyed.slice(0, 4).map(([term, group]) => ({
-    title: (term.charAt(0).toUpperCase() + term.slice(1)).slice(0, 120),
-    courses: group
-  }))
+  const rest = [...(groups.get('') || [])]
+  if (minSize) {
+    for (const [, group] of keyed.filter(([, group]) => group.length < minSize)) rest.push(...group)
+    keyed = keyed.filter(([, group]) => group.length >= minSize)
+    for (const [, group] of keyed.slice(maxGroups)) rest.push(...group)
+  } else {
+    if (rest.length) keyed[0][1].push(...rest.splice(0))
+    for (const [, group] of keyed.slice(maxGroups)) keyed[0][1].push(...group)
+  }
+  const named = (term, group) =>
+    prefer === 'common'
+      ? sharedTitleOf(group, docOf, (item) => titleOf(item) || keyOf(item), fallbackTitle)
+      : term.charAt(0).toUpperCase() + term.slice(1)
+  return {
+    groups: keyed.slice(0, maxGroups).map(([term, group]) => ({
+      title: named(term, group).slice(0, 120),
+      items: group
+    })),
+    rest
+  }
+}
+
+const courseKey = (course) => fact(course?.path)
+const courseName = (course) => fact(course?.title) || fact(course?.path)
+
+/**
+ * Courses nearest a sentence, a seed course, or both.
+ * The seed stays first. `exclude` paths are left out, including the seed.
+ */
+export function semanticNeighborhood(
+  courses,
+  { query = '', seedPath = '', exclude = [], limit = NEIGHBOR_LIMIT } = {}
+) {
+  const result = neighborhoodOf(courses, {
+    query,
+    seedKey: seedPath,
+    exclude,
+    limit,
+    keyOf: courseKey,
+    docOf: courseDocument,
+    titleOf: courseName,
+    fallbackTitle: 'Cursos parecidos'
+  })
+  return { title: result.title, courses: result.items }
+}
+
+/**
+ * Split a short list into steps when the courses share more than one subject.
+ * Fewer than four courses, or one subject, stays a single step.
+ */
+export function clusterCourses(courses) {
+  const { groups } = clusterOf(courses, {
+    keyOf: courseKey,
+    docOf: courseDocument,
+    titleOf: courseName,
+    fallbackTitle: 'Cursos parecidos'
+  })
+  return groups.map((group) => ({ title: group.title, courses: group.items }))
 }
