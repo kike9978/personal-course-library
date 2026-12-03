@@ -17,12 +17,16 @@ import {
   cardKey,
   cardType,
   checkCardFields,
+  clozeAnswers,
+  clozeLeaks,
   cleanCardText,
   clozePlain,
   hasCode,
   formatClock,
   parseClock,
-  sourceSupport
+  sourceSupport,
+  textSegments,
+  unwrapCloze
 } from './flashcardCards.js'
 
 const NOT_JSON = 'Ese texto no es JSON válido. No se guardó nada.'
@@ -36,6 +40,12 @@ const SKIP_NOT_OBJECT = 'La fila no es un objeto.'
 const SKIP_CARD_CAP = 'Pasa del máximo de tarjetas.'
 const SKIP_TYPE = 'Ese tipo de tarjeta no se pidió.'
 const SKIP_META = 'No se entiende sola: pregunta por la nota, no por la idea.'
+/** A whole code block longer than this is too much to write from memory on one card. */
+const MAX_RECALL_LINES = 5
+const SKIP_CLOZE_LEAK = 'La respuesta de cada hueco se lee en la misma tarjeta.'
+const SKIP_CODE_ONLY = 'Solo trae código: falta una línea que diga qué hace ese código.'
+const SKIP_UNSHOWN_CODE = 'Habla de un código que la tarjeta no muestra.'
+const SKIP_LONG_CODE = `Pide escribir de memoria más de ${MAX_RECALL_LINES} líneas de código; mejor una cloze sobre sus partes.`
 const EXAMPLE_ONLY = 'La respuesta sigue siendo el ejemplo del encargo.'
 
 const EXAMPLE_TITLE = 'A short deck from these sources'
@@ -48,6 +58,10 @@ export const MAX_NOTES = 60
 export const MAX_CARDS = 120
 export const MAX_CONCEPTS = 60
 export const PART_BUDGET = 40000
+/** Room for the other parts' notes, shown so a part can catch corrections made elsewhere. */
+const MAX_DIGEST = 8000
+const DIGEST_TEXT = 160
+const MAX_CONFLICTS = 20
 const MAX_TITLE = 120
 const MAX_NOTE_TEXT = 1500
 const MAX_GOAL = 180
@@ -70,6 +84,10 @@ const CAPTION_CLOCK_RE =
  */
 const META_RE =
   /\b(this|that|these) (note|notes|source|transcript)\b|\bthe (note|notes|transcript)\b|\b(noted|mentioned|named|listed) (as|in|by)\b|\bspecifically noted\b|\baccording to (the|this) (note|source|transcript)\b|\b(esta|esa|estas|la|las) notas?\b|\besta fuente\b|\bseg[uú]n (la|esta) (nota|fuente|transcripci[oó]n)\b|\bse (menciona|nombra) en\b/i
+/** "the expression", "this code", "la expresión": code the card points at. */
+const CODE_REF_RE =
+  /\b(the|this|that)\s+(?:[\w/-]+\s+){0,3}(expression|code|snippet|script)\b(?!\s+(?:controls?|editor|language|field|selector|errors?|that|which|to|for|used)\b)|\b(la|esta|esa|el|este|ese)\s+(?:[\wáéíóúñ/-]+\s+){0,3}(expresi[oó]n|c[oó]digo|script|fragmento)(?![\wáéíóúñ])(?!\s+(?:que|para)\b)/i
+
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|svg)$/i
 const SAFE_FILE_RE = /^[a-z0-9-]+\.[a-z0-9]+$/i
 
@@ -83,7 +101,7 @@ const TYPE_GUIDE = {
   typein:
     'typein: front is a question with exactly one right answer: one word, number, name or short snippet (60 characters at most), in back. The person types it and it must match. If several answers would be right, use basic instead.',
   cloze:
-    'cloze: no front/back. "text" is one or two sentences from the source with 1 to 3 key parts blanked as {{c1::words}}, {{c2::words}}. Each number becomes its own card. Optional "extra" adds context shown after the answer. Good for key values and for the important part of a code snippet.'
+    'cloze: no front/back. "text" is one or two sentences from the source with 1 to 3 key parts blanked as {{c1::words}}, {{c2::words}}. Each number becomes its own card. Optional "extra" adds context shown after the answer. Good for key values and for the important part of a code snippet. The rest of the text must not give a blank away: never blank a word that also appears elsewhere in the text (not "wiggle({{c1::frequency}}, …): frequency is …"; write "wiggle(…): the first argument, {{c1::frequency}}, is how many changes per second"). In "extra", never call a blank by its number (c1, c2): the person never sees the numbers, so name the part instead.'
 }
 
 function fact(value) {
@@ -398,17 +416,18 @@ function codeRules(allowed) {
   return [
     'Some notes include code. Code goes on a card inside a ``` block, exactly as written, line by line (use \\n in the JSON string). Do not paraphrase code into prose.',
     allowed.includes('basic')
-      ? '- Whole code: for each code block, one basic card whose front says what the code does or when to use it (not how), and whose back is the complete code block. The person writes it from memory.'
+      ? `- Whole code: only for a code block of ${MAX_RECALL_LINES} lines or fewer, one basic card whose front says what the code does or when to use it (not how), and whose back is the complete code block. The person writes it from memory. Longer blocks get the cloze below instead.`
       : '',
     allowed.includes('cloze')
-      ? '- Parts of the code: one cloze card whose "text" is the complete code block, with each part that carries the idea blanked as its own number: {{c1::…}}, {{c2::…}}, up to 5. Each number becomes a card that shows the rest of the code. Blank an operator, a function call, an argument or a value that matters (like "time % loopTime" or "t - loopTime"), never a whole line, a comment or a name you could guess. Put what that part does in "extra".'
+      ? '- Parts of the code: one cloze card whose "text" starts with one plain line saying what the code does (like "Seamless looping wiggle:"), then the complete code block, with each part that carries the idea blanked as its own number: {{c1::…}}, {{c2::…}}, up to 5. Each number becomes a card that shows the rest of the code. Blank an operator, a function call, an argument or a value that matters (like "time % loopTime" or "t - loopTime"), never a whole line, a comment or a name you could guess. Put what that part does in "extra".'
       : '',
     allowed.includes('basic')
       ? '- Why a part: a basic card whose front shows the complete code block and asks about one part of it, quoted in `backticks` (like "Why is the second wiggle given `t - loopTime`?"). The back answers for that part only.'
       : '',
     allowed.includes('typein')
       ? '- Exact names: a typein card for a function or method name the code needs (like "wiggle" or "linear").'
-      : ''
+      : '',
+    '- Every card must make sense without the note: a card never shows code alone without a line saying what it is, and never mentions "the expression" or "the code" without showing that code on the same card.'
   ].filter(Boolean)
 }
 
@@ -426,7 +445,30 @@ function exampleFor({ goalText, mode, types, firstRef }) {
     cards.push({ source: ref, type: nonCloze, front: EXAMPLE_FRONT, back: EXAMPLE_BACK })
   }
   if (types.includes('cloze')) cards.push({ source: ref, type: 'cloze', text: EXAMPLE_CLOZE })
-  return { ...(goalText ? { goal: goalText } : {}), title: EXAMPLE_TITLE, cards }
+  return { ...(goalText ? { goal: goalText } : {}), title: EXAMPLE_TITLE, cards, conflicts: [] }
+}
+
+/** One line per note outside this part: enough to notice that it corrects or contradicts one here. */
+function otherNotesDigest(sources, wanted) {
+  if (!wanted) return ''
+  const lines = []
+  let size = 0
+  for (const source of sources) {
+    if (wanted.has(source.ref) || source.kind !== 'note') continue
+    const text = [source.title, source.text].filter(Boolean).join(': ')
+    const line = `- ${source.ref} · ${text.length > DIGEST_TEXT ? `${text.slice(0, DIGEST_TEXT)}…` : text}`
+    if (size + line.length > MAX_DIGEST) {
+      lines.push('- …')
+      break
+    }
+    lines.push(line)
+    size += line.length + 1
+  }
+  if (!lines.length) return ''
+  return [
+    'Notes from the other parts of this batch (context only: do not cite them or write cards from them; use them to spot facts here that another note corrects or contradicts):',
+    ...lines
+  ].join('\n')
 }
 
 /**
@@ -506,6 +548,10 @@ export function buildFlashcardBrief({
             ? 'Some sources list cards the deck already has ("already in the deck"). Do not repeat them, even reworded. Write cards only for what those cards miss. A source whose ideas are already covered gets no new cards.'
             : '',
           'Each card must make sense on its own, months later, with no notes in front of the person. Ask about the idea itself, never about the material: do not write "this note", "the source", "the transcript", "noted as", "mentioned in" or "according to". Write facts as facts ("Shape layers make good controllers because…"), not as what someone said.',
+          'Read every source before writing any card. A note can correct itself: text after "Edit:", "Update:", "Correction:", "Actually", "Corrección:" or "Actualización:" replaces what the note said before it. Write the card from the corrected fact only, never from the claim it replaced.',
+          'Sources can disagree. They are in course order, so a later source often corrects or refines an earlier one. Check each fact against the other sources (and the notes from other parts, when listed). When two disagree, write the card from the later or more specific source and cite it. When you cannot tell which is right, write no card for that fact and add it to "conflicts" as {"sources": ["S5", "S6"], "note": "what they disagree on"}. Leave "conflicts" empty when nothing disagrees.',
+          'Before replying, compare your cards with each other: no two cards may give answers that disagree, and cards about the same fact become one card.',
+          'Do not write yes/no questions ("Can X do Y?" → "No"). Ask what, how or why, so the answer is something to recall. When a source says something cannot be done and another source (or a later edit) gives a way, the card asks for the way.',
           'Skip a source that is too vague to make a card someone could answer from memory. A note marked "only a heading" is a pointer: use it only if another source in this brief explains the same thing, and then cite that source.',
           ...(list.some((source) => source.code) ? codeRules(allowed) : []),
           hasLessons
@@ -534,6 +580,8 @@ export function buildFlashcardBrief({
       ].join('\n')
     : ''
 
+  const digest = mode === 'cards' && parts > 1 ? otherNotesDigest(sources, wanted) : ''
+
   return [
     intro,
     partLine,
@@ -544,6 +592,7 @@ export function buildFlashcardBrief({
     existingBlock,
     `Sources (${list.length}):`,
     list.map((source) => sourceBlock(source, known.byRef.get(source.ref))).join('\n\n'),
+    digest,
     task.filter(Boolean).join('\n'),
     goalText ? 'Copy the goal exactly into "goal".' : '',
     JSON.stringify(exampleFor({ goalText, mode, types: allowed, firstRef: list[0]?.ref }), null, 2)
@@ -566,6 +615,53 @@ function checkGoal(value, goal) {
   // Only a reply that names a different goal is refused.
   if (expected && named && goalKey(named) !== goalKey(expected)) return GOAL_MISMATCH
   return ''
+}
+
+/** "c1 restarts time" in an extra becomes "«time % loopTime» restarts time": Anki never shows the numbers. */
+function nameBlanks(extra, front) {
+  if (!extra || !/\bc\d+\b/i.test(extra)) return extra
+  const answers = clozeAnswers(front)
+  return extra.replace(/\bc(\d+)\b/gi, (whole, n) => (answers[n] ? `«${answers[n]}»` : whole))
+}
+
+/** Why a card about code cannot stand on its own, or '' when it can. */
+function codeCardProblem(card) {
+  const front = textSegments(card.front)
+  const prose = front
+    .filter((part) => !part.code)
+    .map((part) => part.text)
+    .join(' ')
+  const frontCode = front.some((part) => part.code)
+  if (frontCode && !clozePlain(prose).trim()) return SKIP_CODE_ONLY
+  // Inline `code` counts as showing the part it asks about.
+  if (!frontCode && !/`[^`\n]+`/.test(prose) && CODE_REF_RE.test(prose)) return SKIP_UNSHOWN_CODE
+  if (card.type !== 'cloze' && !frontCode) {
+    const longest = Math.max(
+      0,
+      ...textSegments(card.back)
+        .filter((part) => part.code)
+        .map((part) => part.text.trim().split('\n').length)
+    )
+    if (longest > MAX_RECALL_LINES) return SKIP_LONG_CODE
+  }
+  return ''
+}
+
+/**
+ * Facts the chat found two sources disagreeing on and left out.
+ * @returns {{ refs: string[], note: string }[]}
+ */
+function readConflicts(rows, byRef) {
+  if (!Array.isArray(rows)) return []
+  const out = []
+  for (const row of rows.slice(0, MAX_CONFLICTS)) {
+    const refs = (Array.isArray(row?.sources) ? row.sources : [row?.source])
+      .map((ref) => fact(ref).toUpperCase())
+      .filter((ref) => byRef.has(ref))
+    const note = usable(row?.note || row?.why || row?.reason, 300)
+    if (refs.length && note) out.push({ refs: [...new Set(refs)], note })
+  }
+  return out
 }
 
 function readReply(text) {
@@ -652,10 +748,30 @@ export function parseFlashcardBrief(
       skips.push({ title: label, reason: checked.error })
       continue
     }
+    if (type === 'cloze') {
+      // A blank whose answer is written elsewhere on the card tests nothing: show it as text.
+      const original = checked.card.front
+      const leaks = clozeLeaks(original)
+      if (leaks.length) {
+        const front = unwrapCloze(checked.card.front, leaks)
+        if (!clozeLeaks(front).length && checkCardFields({ ...checked.card, front }).ok) {
+          checked.card.front = front
+        } else {
+          skips.push({ title: label, reason: SKIP_CLOZE_LEAK })
+          continue
+        }
+      }
+      checked.card.back = nameBlanks(checked.card.back, original)
+    }
     const asked =
       type === 'cloze' ? checked.card.front : `${checked.card.front} ${checked.card.back}`
     if (META_RE.test(asked)) {
       skips.push({ title: label, reason: SKIP_META })
+      continue
+    }
+    const codeProblem = codeCardProblem(checked.card)
+    if (codeProblem) {
+      skips.push({ title: label, reason: codeProblem })
       continue
     }
     const key = cardKey(checked.card)
@@ -690,10 +806,17 @@ export function parseFlashcardBrief(
   }
 
   if (!cards.length) {
-    return { ok: false, error: sawExample ? EXAMPLE_ONLY : NO_CARDS, deck: null, skips }
+    return {
+      ok: false,
+      error: sawExample ? EXAMPLE_ONLY : NO_CARDS,
+      deck: null,
+      skips,
+      conflicts: readConflicts(value.conflicts, byRef)
+    }
   }
   const titleText = usable(value.title, MAX_TITLE)
   return {
+    conflicts: readConflicts(value.conflicts, byRef),
     ok: true,
     error: '',
     deck: { title: titleText && titleText !== EXAMPLE_TITLE ? titleText : '', cards },

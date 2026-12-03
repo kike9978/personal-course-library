@@ -119,6 +119,63 @@ export function clozeParts(text, hide = 'all') {
   return parts
 }
 
+function leakKey(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Blank numbers whose answer can be read on its own card: the same words show
+ * elsewhere in the text (other blanks are shown filled in, as Anki does).
+ * @returns {number[]}
+ */
+export function clozeLeaks(text) {
+  const parts = clozeParts(text, null)
+  const numbers = [...new Set(parts.filter((part) => part.answer).map((part) => part.n))]
+  const leaks = []
+  for (const n of numbers) {
+    const visible = leakKey(
+      parts.map((part) => (part.answer && part.n === n ? ' \u2026 ' : part.text)).join('')
+    )
+    const answers = parts
+      .filter((part) => part.answer && part.n === n)
+      .map((part) => leakKey(part.text))
+    const shown = answers.some(
+      (answer) =>
+        /[\p{L}\p{N}]/u.test(answer) &&
+        new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(answer)}(?![\\p{L}\\p{N}_])`, 'u').test(
+          visible
+        )
+    )
+    if (shown) leaks.push(n)
+  }
+  return leaks
+}
+
+/** Cloze text with the given blank numbers turned back into plain text. */
+export function unwrapCloze(text, numbers) {
+  const drop = new Set(numbers)
+  return String(text || '').replace(CLOZE_RE, (whole, n, answer) =>
+    drop.has(Number(n)) ? answer : whole
+  )
+}
+
+/** The answers of each blank number, joined: { 1: 'time % loopTime' }. */
+export function clozeAnswers(text) {
+  const out = {}
+  for (const part of clozeParts(text, null)) {
+    if (!part.answer) continue
+    out[part.n] = out[part.n] ? `${out[part.n]} / ${part.text}` : part.text
+  }
+  return out
+}
+
 /** Cloze text with the markers removed: the full sentence. */
 export function clozePlain(text) {
   return String(text || '').replace(CLOZE_RE, (_, __, answer) => answer)

@@ -105,3 +105,24 @@ describe('code on cards', () => {
     assert.equal(checkCardFields({ type: 'basic', front: 'Q', back: 'x'.repeat(500) }).ok, false)
   })
 })
+
+describe('cloze leaks', () => {
+  it('finds blanks whose answer is written elsewhere on the card', async () => {
+    const { clozeLeaks, unwrapCloze, clozeAnswers } = await import('./flashcardCards.js')
+    assert.deepEqual(
+      clozeLeaks(
+        'wiggle({{c1::frequency}}, {{c2::amplitude}}): frequency is how many changes per second, and amplitude is the range.'
+      ),
+      [1, 2]
+    )
+    // Part of a longer answer, or a word inside another word, is not the answer.
+    assert.deepEqual(
+      clozeLeaks('t = {{c1::time % loopTime}};\n{{c2::linear}}(t, 0, loopTime, w1, w2);'),
+      []
+    )
+    assert.deepEqual(clozeLeaks('{{c1::freq}} sets frequency.'), [])
+    assert.deepEqual(clozeLeaks('{{c1::Wiggle}} and {{c2::wiggle}} differ.'), [1, 2])
+    assert.equal(unwrapCloze('a {{c1::x}} {{c2::y::hint}}', [2]), 'a {{c1::x}} y')
+    assert.deepEqual(clozeAnswers('{{c1::a}} {{c2::b}} {{c1::c}}'), { 1: 'a / c', 2: 'b' })
+  })
+})

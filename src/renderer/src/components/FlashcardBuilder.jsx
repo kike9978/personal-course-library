@@ -14,11 +14,7 @@ import {
   checkCardFields
 } from '../../../shared/flashcardCards.js'
 import { askConfirm } from '../utils/askConfirm'
-import {
-  btnGhost,
-  btnPrimary,
-  dialogShell as dialogBase
-} from '../ui/classes'
+import { btnGhost, btnPrimary, dialogShell as dialogBase } from '../ui/classes'
 import { cn } from '../ui/cn'
 import CardReview from './flashcards/CardReview'
 import ScopePicker from './flashcards/ScopePicker'
@@ -29,7 +25,10 @@ import {
   notesSources
 } from './flashcards/scopeSources'
 
-const dialogShell = cn(dialogBase, 'max-h-[min(92vh,60rem)] max-w-[52rem] overflow-auto [&_button:disabled]:cursor-not-allowed [&_button:disabled]:opacity-55')
+const dialogShell = cn(
+  dialogBase,
+  'max-h-[min(92vh,60rem)] max-w-[52rem] overflow-auto [&_button:disabled]:cursor-not-allowed [&_button:disabled]:opacity-55'
+)
 const sectionBox = 'flex flex-col gap-3 rounded-lg border border-ink/10 bg-surface-muted p-4'
 const sectionTitle = 'm-0 font-display text-md font-bold'
 const label = 'text-xs font-semibold uppercase tracking-[0.04em] text-ink-soft'
@@ -123,6 +122,8 @@ function FlashcardBuilder({
   const [pasteText, setPasteText] = useState('')
   const [error, setError] = useState('')
   const [skips, setSkips] = useState([])
+  // Facts the chat found two sources disagreeing on, across all pasted parts.
+  const [conflicts, setConflicts] = useState([])
   const [copied, setCopied] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(null)
@@ -241,6 +242,7 @@ function FlashcardBuilder({
     setAnswered(new Set())
     setError('')
     setSkips([])
+    setConflicts([])
   }
 
   const resetPlan = async () => {
@@ -260,6 +262,7 @@ function FlashcardBuilder({
     setPasteText('')
     setError('')
     setSkips([])
+    setConflicts([])
   }
 
   const brief = useMemo(() => {
@@ -332,6 +335,12 @@ function FlashcardBuilder({
         existing: [...plan.existingKeys, ...pending.map(cardKey)]
       })
       setSkips(parsed.skips || [])
+      if (parsed.conflicts?.length) {
+        setConflicts((current) => {
+          const known = new Set(current.map((item) => item.note))
+          return [...current, ...parsed.conflicts.filter((item) => !known.has(item.note))]
+        })
+      }
       if (!parsed.ok) {
         fail(parsed.error)
         return
@@ -757,6 +766,31 @@ function FlashcardBuilder({
                   ))}
                 </ul>
               </details>
+            ) : null}
+            {conflicts.length ? (
+              <div className="rounded-md border border-coral/40 bg-coral/5 p-2 text-xs text-ink">
+                <p className="m-0 font-semibold">
+                  {plural(conflicts.length, 'posible contradicción', 'posibles contradicciones')}{' '}
+                  entre tus notas. No se hicieron tarjetas de esto; revisa las notas:
+                </p>
+                <ul className="m-0 mt-1 flex list-disc flex-col gap-1 pl-4">
+                  {conflicts.map((item, index) => (
+                    <li key={`${item.note}-${index}`}>
+                      {item.note}{' '}
+                      <span className="text-ink-soft">
+                        (
+                        {item.refs
+                          .map((ref) => {
+                            const source = plan?.sources.find((entry) => entry.ref === ref)
+                            return source?.title ? `${ref} · ${source.title}` : ref
+                          })
+                          .join('; ')}
+                        )
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             ) : null}
           </section>
         ) : null}

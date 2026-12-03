@@ -114,7 +114,9 @@ describe('flashcard brief', () => {
       concepts: [{ name: 'Luz de relleno', sources: ['S3'] }]
     })
     assert.match(brief, /part 2 of 2/)
-    assert.doesNotMatch(brief, /S1 ·/)
+    assert.doesNotMatch(brief, /S1 · note the person wrote/)
+    // Other parts' notes come as one line each, to catch corrections across parts.
+    assert.match(brief, /Notes from the other parts[^\n]*\n- S1 · /)
     assert.match(brief, /also has these cards/)
     assert.match(brief, /- Luz de relleno \(S3\)/)
   })
@@ -123,6 +125,83 @@ describe('flashcard brief', () => {
     const brief = buildFlashcardBrief({ sources: sources(), mode: 'concepts' })
     assert.match(brief, /listing the key concepts/)
     assert.match(brief, /"concepts"/)
+  })
+})
+
+describe('contradictions', () => {
+  it('asks the chat to follow edits, check sources against each other and avoid yes/no cards', () => {
+    const brief = buildFlashcardBrief({ sources: sources() })
+    assert.match(brief, /text after "Edit:"/)
+    assert.match(brief, /a later source often corrects/)
+    assert.match(brief, /no two cards may give answers that disagree/)
+    assert.match(brief, /Do not write yes\/no questions/)
+    assert.match(brief, /"conflicts": \[\]/)
+    assert.doesNotMatch(brief, /Notes from the other parts/)
+  })
+
+  it('reads the conflicts the chat reports, keeping only known sources', () => {
+    const parsed = parseFlashcardBrief(
+      JSON.stringify({
+        cards: [
+          {
+            source: 'S1',
+            type: 'basic',
+            front: '¿Qué hace la luz de recorte?',
+            back: 'Separa al sujeto del fondo.'
+          }
+        ],
+        conflicts: [
+          { sources: ['s1', 'S3', 'S99'], note: 'S1 says one thing, S3 another.' },
+          { sources: ['S99'], note: 'Unknown source only.' },
+          { sources: ['S1'], note: '' }
+        ]
+      }),
+      sources()
+    )
+    assert.equal(parsed.ok, true, parsed.error)
+    assert.deepEqual(parsed.conflicts, [
+      { refs: ['S1', 'S3'], note: 'S1 says one thing, S3 another.' }
+    ])
+  })
+})
+
+describe('cloze cards that give the answer away', () => {
+  it('skips a cloze whose every blank is written out on the card, and opens up the ones that leak', () => {
+    const parsed = parseFlashcardBrief(
+      JSON.stringify({
+        cards: [
+          {
+            source: 'S1',
+            type: 'cloze',
+            text: 'wiggle({{c1::frequency}}, {{c2::amplitude}}): frequency is how many changes per second, and amplitude is the range.'
+          },
+          {
+            source: 'S1',
+            type: 'cloze',
+            text: 'La luz de {{c1::recorte}} va detrás; la luz de {{c2::relleno}} suaviza. Relleno quita sombras.',
+            extra: 'c1 separa al sujeto; c2 baja el contraste.'
+          }
+        ]
+      }),
+      sources()
+    )
+    assert.equal(parsed.ok, true, parsed.error)
+    assert.deepEqual(
+      parsed.skips.map((skip) => skip.reason),
+      ['La respuesta de cada hueco se lee en la misma tarjeta.']
+    )
+    const [kept] = parsed.deck.cards
+    assert.equal(
+      kept.front,
+      'La luz de {{c1::recorte}} va detrás; la luz de relleno suaviza. Relleno quita sombras.'
+    )
+    assert.equal(kept.back, '«recorte» separa al sujeto; «relleno» baja el contraste.')
+  })
+
+  it('tells the chat not to blank a word the card shows elsewhere', () => {
+    const brief = buildFlashcardBrief({ sources: sources(), types: ['cloze'] })
+    assert.match(brief, /must not give a blank away/)
+    assert.match(brief, /never call a blank by its number/)
   })
 })
 
@@ -502,16 +581,22 @@ describe('code cards', () => {
       '{{c2::t - loopTime}}'
     )
     const cloze2 = WIGGLE.replace('linear(', '{{c1::linear}}(')
+    const SHORT = 'loopTime = 3;\nt = time % loopTime;'
     const parsed = parseFlashcardBrief(
       reply([
         {
           source: 'S1',
           type: 'basic',
-          front: 'Write the expression that loops a wiggle every loopTime seconds.',
-          back: '```js\n' + WIGGLE + '  \n```'
+          front: 'Write the expression that makes time repeat every loopTime seconds.',
+          back: '```js\n' + SHORT + '  \n```'
         },
-        { source: 'S1', type: 'cloze', text: '```\n' + cloze1 + '\n```', extra: 'Wraps time.' },
-        { source: 'S1', type: 'cloze', text: '```\n' + cloze2 + '\n```' },
+        {
+          source: 'S1',
+          type: 'cloze',
+          text: 'Seamless looping wiggle:\n```\n' + cloze1 + '\n```',
+          extra: 'Wraps time.'
+        },
+        { source: 'S1', type: 'cloze', text: 'Blend two wiggles:\n```\n' + cloze2 + '\n```' },
         {
           source: 'S1',
           type: 'basic',
@@ -524,11 +609,61 @@ describe('code cards', () => {
     assert.equal(parsed.ok, true, parsed.error)
     assert.equal(parsed.skips.length, 0, JSON.stringify(parsed.skips))
     const [whole, parts, other, why] = parsed.deck.cards
-    assert.equal(whole.back, '```js\n' + WIGGLE + '\n```')
+    assert.equal(whole.back, '```js\n' + SHORT + '\n```')
     assert.ok(parts.front.includes('\nt = {{c1::time % loopTime}};\n'))
     assert.notEqual(cardKey(parts), cardKey(other))
     assert.equal(why.front, 'In\n```\n' + WIGGLE + '\n```\nwhy does `wiggle2` use `t - loopTime`?')
     assert.equal(why.back, 'So it matches wiggle1 at the loop point.')
+  })
+
+  it('skips code cards that do not stand alone', () => {
+    const cloze = WIGGLE.replace('time % loopTime', '{{c1::time % loopTime}}')
+    const parsed = parseFlashcardBrief(
+      reply([
+        { source: 'S1', type: 'cloze', text: '```\n' + cloze + '\n```', extra: 'Wraps time.' },
+        {
+          source: 'S1',
+          type: 'basic',
+          front: 'What expression creates a looping wiggle?',
+          back: '```\n' + WIGGLE + '\n```'
+        },
+        {
+          source: 'S1',
+          type: 'basic',
+          front: 'What does the long random seed/offset expression make the objects do?',
+          back: 'They blink and move right.'
+        },
+        {
+          source: 'S1',
+          type: 'basic',
+          front: '¿Por qué esta expresión no mueve en diagonal?',
+          back: 'Solo suma al primer valor.'
+        },
+        {
+          source: 'S1',
+          type: 'basic',
+          front: 'Where do you add the expression controls effect?',
+          back: 'Effect > Expression Controls.'
+        }
+      ]),
+      sources
+    )
+    assert.equal(parsed.ok, true, parsed.error)
+    assert.deepEqual(
+      parsed.deck.cards.map((card) => card.front),
+      ['Where do you add the expression controls effect?']
+    )
+    assert.deepEqual(
+      parsed.skips.map((skip) => skip.reason.split(' ')[0]),
+      ['Solo', 'Pide', 'Habla', 'Habla']
+    )
+  })
+
+  it('tells the chat that code cards need a line saying what the code is', () => {
+    const brief = buildFlashcardBrief({ sources, types: ['basic', 'cloze'] })
+    assert.match(brief, /starts with one plain line saying what the code does/)
+    assert.match(brief, /5 lines or fewer/)
+    assert.match(brief, /never mentions "the expression"/)
   })
 })
 
@@ -539,8 +674,9 @@ describe('note text for briefs', () => {
       noteSourceText('angle / 360 \\* 100, off = time%10\\*50 {t:109.677} *bold* snake\\_case'),
       'angle / 360 * 100, off = time%10*50 [1:49] bold snake_case'
     )
-    const [source] = sourcesFromNotes([{ id: 'n', body: 'amp = Math.sin(2 \\* Math.PI \\* time)' }])
-      .sources
+    const [source] = sourcesFromNotes([
+      { id: 'n', body: 'amp = Math.sin(2 \\* Math.PI \\* time)' }
+    ]).sources
     assert.match(source.text, /Math\.sin\(2 \* Math\.PI \* time\)/)
   })
 })
