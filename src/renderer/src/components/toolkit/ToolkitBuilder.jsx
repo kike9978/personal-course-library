@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'react-hot-toast'
-import { Check, ClipboardCopy } from 'lucide-react'
+import { CircleAlert, Check, ClipboardCopy } from 'lucide-react'
 import { useBriefRoundtrip } from '../../utils/briefRoundtrip'
 import {
   looksLikeToolkitReply,
+  MAX_TOPIC,
   parseToolkitBrief,
   planToolkitBrief
 } from '../../../../shared/toolkitBrief.js'
@@ -54,6 +55,65 @@ function ScopeRow({ bucket, checked, onToggle }) {
   )
 }
 
+/**
+ * Where a proposed card goes, and how sure we are. Program cards show the feature they rely on
+ * and, when no source mentions it, a soft warning (never a block: notes are terse). Any card can
+ * move between its program and a Fundamentos topic.
+ */
+function Placement({ row, onChange }) {
+  if (row.scope === 'topic') {
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">
+        <span className="rounded-full bg-ink/5 px-2 py-0.5 font-medium text-ink">
+          General · Fundamentos
+        </span>
+        <input
+          className={cn(fieldControl, 'h-7 w-40 py-0.5 text-xs')}
+          value={row.topic}
+          list="tk-topics"
+          maxLength={MAX_TOPIC}
+          aria-label="Tema"
+          placeholder="Tema"
+          onChange={(event) => onChange({ topic: event.target.value })}
+        />
+        <button
+          type="button"
+          className="underline-offset-2 hover:text-ink hover:underline"
+          onClick={() => onChange({ scope: 'program' })}
+        >
+          Es de {row.program}
+        </button>
+      </div>
+    )
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">
+      {row.anchor ? <span>Usa {row.anchor}</span> : <span>Sin función indicada</span>}
+      {row.proof === 'missing' ? (
+        <span
+          className="inline-flex items-center gap-1 rounded-full bg-warn px-2 py-0.5 font-medium text-warn-text"
+          title={`Ninguna de sus fuentes menciona ${row.anchor || row.program}. Puede ser normal si tus notas son breves.`}
+        >
+          <CircleAlert className="size-3" aria-hidden="true" />
+          Sin confirmar en tus notas
+        </span>
+      ) : row.proof === 'found' ? (
+        <span className="inline-flex items-center gap-1 text-teal">
+          <Check className="size-3" aria-hidden="true" />
+          En tus notas
+        </span>
+      ) : null}
+      <button
+        type="button"
+        className="underline-offset-2 hover:text-ink hover:underline"
+        onClick={() => onChange({ scope: 'topic', topic: row.topic || '' })}
+      >
+        Es general
+      </button>
+    </div>
+  )
+}
+
 function ReviewRow({ row, onChange }) {
   const merge = row.action === 'merge'
   const rewrite = row.action === 'rewrite'
@@ -100,6 +160,7 @@ function ReviewRow({ row, onChange }) {
             {rewrite ? (
               <p className="m-0 text-xs text-ink-faint">Antes: {row.previousName}</p>
             ) : null}
+            {row.scope ? <Placement row={row} onChange={onChange} /> : null}
             <p className="m-0 text-sm leading-snug text-ink">
               <EffectText text={row.summary} fallback="Sin efecto" />
             </p>
@@ -204,7 +265,23 @@ function ToolkitBuilder({ buckets, unassigned, toolkit, initialIds, onClose }) {
     }
   }
 
-  const accepted = rows.filter((row) => row.include && (row.action === 'merge' || row.name.trim()))
+  const accepted = rows.filter(
+    (row) =>
+      row.include &&
+      (row.action === 'merge' ||
+        (row.name.trim() && (row.scope !== 'topic' || String(row.topic || '').trim())))
+  )
+  // Topics to suggest when a card moves to Fundamentos: saved ones and those in this reply.
+  const topicOptions = useMemo(() => {
+    const names = new Map()
+    for (const skill of toolkit?.skills || []) {
+      if (skill.scope === 'topic') names.set(skill.program.toLowerCase(), skill.program)
+    }
+    for (const row of rows) {
+      if (row.topic) names.set(row.topic.toLowerCase(), row.topic)
+    }
+    return [...names.values()].sort((a, b) => a.localeCompare(b, 'es'))
+  }, [toolkit, rows])
 
   const save = async () => {
     setSaving(true)
@@ -378,6 +455,11 @@ function ToolkitBuilder({ buckets, unassigned, toolkit, initialIds, onClose }) {
 
         {groups.length ? (
           <section className="flex max-h-[40vh] flex-col gap-3 overflow-auto">
+            <datalist id="tk-topics">
+              {topicOptions.map((name) => (
+                <option key={name} value={name} />
+              ))}
+            </datalist>
             {groups.map(([program, list]) => (
               <div key={program}>
                 <p className="m-0 mb-1 text-sm font-semibold text-ink">{program}</p>

@@ -2,11 +2,14 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { buildToolkitBuckets } from './toolkit.js'
 import {
+  cardProof,
   clipEffect,
   looksLikeToolkitReply,
   normalizeSkillInput,
   parseToolkitBrief,
   planToolkitBrief,
+  rowPlacement,
+  termInText,
   skillKey
 } from './toolkitBrief.js'
 
@@ -232,7 +235,7 @@ describe('card voice', () => {
     const plan = planToolkitBrief({ buckets: chosen, skills, rewrite: true })
     assert.equal(plan.rewrite, true)
     const ref = [...plan.refs].find(([, v]) => v.kind === 'note' && v.id === 'n1')[0]
-    assert.ok(plan.parts[0].includes(`- "Weighted normals" | old text | ${ref}`))
+    assert.ok(plan.parts[0].includes(`- "Weighted normals" | - | old text | ${ref}`))
     assert.match(plan.parts[0], /Rewrite mode/)
     const result = parseToolkitBrief(
       reply([
@@ -282,6 +285,70 @@ describe('card voice', () => {
       { skills }
     )
     assert.equal(result.rows[0].action, 'merge')
+  })
+})
+
+describe('proof against terse notes', () => {
+  it('finds a feature name alone, ignoring case, accents and plurals', () => {
+    assert.equal(termInText('Repeater', 'add a repeater to the shape'), true)
+    assert.equal(termInText('Shape Layer Controller', 'use shape layers as controllers'), true)
+    assert.equal(termInText('Línea de tiempo', 'la linea de tiempo se ve mejor'), true)
+    assert.equal(termInText('Light Table', 'timing and spacing charts'), false)
+  })
+
+  it('a card is proven by its anchor, a glossary term or the program name', () => {
+    const texts = ['Repeater copies the shapes above it']
+    assert.equal(cardProof({ anchor: 'Repeater', program: 'After Effects' }, texts), 'found')
+    assert.equal(
+      cardProof({ anchor: 'X', keywords: [{ term: 'shapes' }], program: 'After Effects' }, texts),
+      'found'
+    )
+    assert.equal(cardProof({ anchor: 'Light Table', program: 'TVPaint' }, texts), 'missing')
+  })
+})
+
+describe('program or general', () => {
+  const ref = (plan, id) => [...plan.refs].find(([, v]) => v.id === id)[0]
+
+  it('reads anchors, flags unproven cards without dropping them, and routes general ones', () => {
+    const plan = planToolkitBrief({ buckets: chosen })
+    assert.match(plan.parts[0], /"anchor"/)
+    assert.match(plan.parts[0], /search the web/)
+    const n1 = ref(plan, 'n1')
+    const result = parseToolkitBrief(
+      reply([
+        { program: 'Blender', skill: 'Proven', anchor: 'Bevel', evidence: [n1] },
+        { program: 'Blender', skill: 'Unproven', anchor: 'Light Table', evidence: [n1] },
+        {
+          program: 'Blender',
+          skill: 'Good Timing',
+          anchor: null,
+          topic: 'Animación',
+          evidence: [n1]
+        }
+      ]),
+      plan
+    )
+    const [proven, unproven, general] = result.rows
+    assert.equal(proven.scope, 'program')
+    assert.equal(unproven.proof, 'missing')
+    assert.equal(unproven.action, 'new')
+    assert.equal(general.scope, 'topic')
+    assert.equal(general.topic, 'Animación')
+    assert.equal(general.origin, 'Blender')
+    assert.equal(general.proof, null)
+    assert.deepEqual(rowPlacement(general), {
+      scope: 'topic',
+      program: 'Animación',
+      origin: 'Blender',
+      anchor: ''
+    })
+    assert.deepEqual(rowPlacement({ ...general, scope: 'program', anchor: 'X' }), {
+      scope: 'program',
+      program: 'Blender',
+      origin: '',
+      anchor: 'X'
+    })
   })
 })
 

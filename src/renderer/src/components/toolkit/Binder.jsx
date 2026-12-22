@@ -35,11 +35,17 @@ function Binder({ bucket, index = 0, onOpen }) {
   const tilt = useTilt({ max: 8 })
   const tint = bucket.active ? artTint(bucket.key) : '#9b98a3'
   const sealed = bucket.active && !bucket.skills.length
-  const counts = [
-    plural(bucket.courses.length, 'curso', 'cursos'),
-    plural(bucket.noteCount, 'nota', 'notas'),
-    plural(bucket.cardCount, 'tarjeta', 'tarjetas')
-  ]
+  const counts =
+    bucket.kind === 'topic'
+      ? [
+          bucket.origins?.length ? `de ${bucket.origins.join(', ')}` : 'Fundamentos',
+          plural(bucket.noteCount + bucket.cardCount, 'fuente', 'fuentes')
+        ]
+      : [
+          plural(bucket.courses.length, 'curso', 'cursos'),
+          plural(bucket.noteCount, 'nota', 'notas'),
+          plural(bucket.cardCount, 'tarjeta', 'tarjetas')
+        ]
   const label = `${bucket.name}: ${counts.join(', ')}`
 
   return (
@@ -76,7 +82,9 @@ function Binder({ bucket, index = 0, onOpen }) {
                 ? plural(bucket.skills.length, 'habilidad', 'habilidades')
                 : bucket.kind === 'medium'
                   ? 'Medio'
-                  : 'Programa'}
+                  : bucket.kind === 'topic'
+                    ? 'Tema'
+                    : 'Programa'}
             </span>
           </span>
           <span className="truncate text-xs text-ink-soft">{counts.join(' · ')}</span>

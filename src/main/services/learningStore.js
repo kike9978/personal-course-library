@@ -41,7 +41,8 @@ import {
   normalizeCollection
 } from '../../shared/collections.js'
 import { cardKey, cardType, checkCardFields } from '../../shared/flashcardCards.js'
-import { normalizeSkillInput, skillKey } from '../../shared/toolkitBrief.js'
+import { normalizeSkillInput, rowPlacement, skillKey } from '../../shared/toolkitBrief.js'
+import { skillHome, skillTopicKey } from '../../shared/toolkit.js'
 import { programKey } from '../../shared/coursePrograms.js'
 import {
   cierreCourseKey,
@@ -2119,6 +2120,7 @@ export function saveToolkitRows({ rows = [], programs = [] } = {}) {
             summary: row.summary,
             type: row.type,
             keywords: row.keywords,
+            ...(row.scope ? rowPlacement(row) : {}),
             evidence: [...(skill.evidence || []), ...(row.evidence || [])]
           },
           skill
@@ -2126,10 +2128,9 @@ export function saveToolkitRows({ rows = [], programs = [] } = {}) {
       } catch {
         continue
       }
-      const key = `${programKey(skill.program)}::${skillKey(next.name)}`
+      const key = `${skillHome(next)}::${skillKey(next.name)}`
       const taken = toolkit.skills.some(
-        (item) =>
-          item.id !== skill.id && `${programKey(item.program)}::${skillKey(item.name)}` === key
+        (item) => item.id !== skill.id && `${skillHome(item)}::${skillKey(item.name)}` === key
       )
       Object.assign(skill, taken ? { ...next, name: skill.name } : next, { updatedAt: now })
       rewritten.push(skill.id)
@@ -2137,14 +2138,12 @@ export function saveToolkitRows({ rows = [], programs = [] } = {}) {
     }
     let clean
     try {
-      clean = normalizeSkillInput(row)
+      clean = normalizeSkillInput({ ...row, ...(row.scope ? rowPlacement(row) : {}) })
     } catch {
       continue
     }
-    const key = `${programKey(clean.program)}::${skillKey(clean.name)}`
-    if (
-      toolkit.skills.some((item) => `${programKey(item.program)}::${skillKey(item.name)}` === key)
-    ) {
+    const key = `${skillHome(clean)}::${skillKey(clean.name)}`
+    if (toolkit.skills.some((item) => `${skillHome(item)}::${skillKey(item.name)}` === key)) {
       continue
     }
     const skill = { id: makeId(), ...clean, createdAt: now, updatedAt: now, source: 'brief' }
@@ -2159,6 +2158,12 @@ export function saveToolkitRows({ rows = [], programs = [] } = {}) {
   return { added, merged, rewritten }
 }
 
+function dismissedHome(item) {
+  return item?.scope === 'topic'
+    ? `topic:${skillTopicKey(item.program)}`
+    : programKey(item?.program)
+}
+
 /** A skill made by hand from the binder. */
 export function addToolkitSkill(input = {}) {
   const store = readStore()
@@ -2168,8 +2173,7 @@ export function addToolkitSkill(input = {}) {
   const skill = { id: makeId(), ...clean, createdAt: now, updatedAt: now, source: 'manual' }
   toolkit.skills.push(skill)
   toolkit.dismissed = toolkit.dismissed.filter(
-    (item) =>
-      !(programKey(item.program) === programKey(clean.program) && item.key === skillKey(clean.name))
+    (item) => !(dismissedHome(item) === skillHome(clean) && item.key === skillKey(clean.name))
   )
   writeStore(store)
   return structuredClone(skill)
@@ -2194,9 +2198,13 @@ export function deleteToolkitSkill(id) {
   if (!skill) return false
   toolkit.skills = toolkit.skills.filter((item) => item.id !== id)
   const key = skillKey(skill.name)
-  const program = programKey(skill.program)
-  if (!toolkit.dismissed.some((item) => programKey(item.program) === program && item.key === key)) {
-    toolkit.dismissed.push({ program, key })
+  const home = skillHome(skill)
+  if (!toolkit.dismissed.some((item) => dismissedHome(item) === home && item.key === key)) {
+    toolkit.dismissed.push(
+      skill.scope === 'topic'
+        ? { program: skillTopicKey(skill.program), key, scope: 'topic' }
+        : { program: programKey(skill.program), key }
+    )
   }
   writeStore(store)
   return true

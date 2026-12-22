@@ -2,7 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { Flag, GalleryVerticalEnd, NotebookPen, Plus, Search, X } from 'lucide-react'
 import { SKILL_TYPES } from '../../../../shared/toolkit.js'
-import { MAX_KEYWORDS, MAX_SKILL_NAME, MAX_SKILL_SUMMARY } from '../../../../shared/toolkitBrief.js'
+import {
+  MAX_ANCHOR,
+  MAX_KEYWORDS,
+  MAX_SKILL_EFFECT,
+  MAX_SKILL_NAME
+} from '../../../../shared/toolkitBrief.js'
 import EffectText from './EffectText'
 import { evidenceLabel, plural } from './toolkitUi'
 import { cn } from '../../ui/cn'
@@ -32,6 +37,8 @@ function SkillEditor({ bucket, skill, onClose, onSaved }) {
   const [name, setName] = useState(skill?.name || '')
   const [summary, setSummary] = useState(skill?.summary || '')
   const [type, setType] = useState(skill?.type || 'tecnica')
+  const topic = bucket.kind === 'topic'
+  const [anchor, setAnchor] = useState(skill?.anchor || '')
   const [keywords, setKeywords] = useState(() =>
     (skill?.keywords || []).map((kw) => ({ term: kw.term, definition: kw.definition }))
   )
@@ -88,6 +95,8 @@ function SkillEditor({ bucket, skill, onClose, onSaved }) {
         type,
         evidence,
         program: bucket.name,
+        scope: topic ? 'topic' : 'program',
+        anchor: topic ? '' : anchor,
         keywords: keywords.filter((kw) => kw.term.trim() && kw.definition.trim())
       }
       if (skill?.id) await window.api.updateToolkitSkill(skill.id, payload)
@@ -141,6 +150,18 @@ function SkillEditor({ bucket, skill, onClose, onSaved }) {
             </select>
           </label>
         </div>
+        {topic ? null : (
+          <label>
+            <span className={fieldLabel}>Función de {bucket.name} que usa</span>
+            <input
+              className={fieldControl}
+              value={anchor}
+              maxLength={MAX_ANCHOR}
+              placeholder="Repeater, Light Table, Graph Editor…"
+              onChange={(event) => setAnchor(event.target.value)}
+            />
+          </label>
+        )}
         <label>
           <span className={fieldLabel}>Efecto</span>
           <textarea

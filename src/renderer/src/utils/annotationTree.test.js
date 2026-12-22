@@ -143,6 +143,36 @@ describe('groupAnnotationsByWeek', () => {
     )
     assert.equal(groups[0].title, '26 oct – 1 nov 2026')
   })
+
+  it('buckets the same notes from Sunday when that is the week start', () => {
+    const groups = groupAnnotationsByWeek(
+      [
+        { id: 'old', createdAt: new Date(2026, 10, 2, 9).getTime() },
+        { id: 'sun', createdAt: new Date(2026, 10, 15, 23).getTime() },
+        { id: 'today', createdAt: new Date(2026, 10, 18, 8).getTime() },
+        { id: 'mon', createdAt: new Date(2026, 10, 16, 1).getTime() },
+        { id: 'none', createdAt: null }
+      ],
+      { now, weekStartsOn: 0 }
+    )
+    assert.deepEqual(
+      groups.map((group) => group.title),
+      ['Esta semana', '1–7 nov 2026', 'Sin fecha']
+    )
+    assert.deepEqual(
+      groups.map((group) => group.items.map((item) => item.id)),
+      [['today', 'mon', 'sun'], ['old'], ['none']]
+    )
+    assert.equal(groups[0].key, 'week:2026-11-15')
+  })
+
+  it('ignores a week start outside Sunday–Saturday', () => {
+    const groups = groupAnnotationsByWeek(
+      [{ id: 'cross', createdAt: new Date(2026, 9, 28, 10).getTime() }],
+      { now, weekStartsOn: 9 }
+    )
+    assert.equal(groups[0].title, '26 oct – 1 nov 2026')
+  })
 })
 
 describe('openIdsForItem', () => {

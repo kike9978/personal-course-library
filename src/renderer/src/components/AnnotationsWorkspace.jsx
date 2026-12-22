@@ -40,6 +40,7 @@ import {
   btnPrimary,
   btnQuiet,
   iconOnly,
+  menuDivider,
   menuItem,
   popover,
   searchIcon,
@@ -92,7 +93,11 @@ const rangeLabel =
   'grid grid-cols-[5.6rem_minmax(0,1fr)_auto] items-center gap-[0.45rem] [&_input]:w-full [&_input]:min-w-0 [&_input]:accent-coral [&>span:last-child]:min-w-[1.6rem] [&>span:last-child]:text-right [&>span:last-child]:text-ink [&>span:last-child]:tabular-nums'
 const checkLabel =
   'grid grid-cols-[auto_1fr] items-center justify-start gap-[0.45rem] [&_input]:accent-coral'
-import { groupAnnotationsByTarget, groupAnnotationsByWeek } from '../utils/annotationGroups'
+import {
+  groupAnnotationsByTarget,
+  groupAnnotationsByWeek,
+  weekStartsOnOf
+} from '../utils/annotationGroups'
 import { buildAnnotationTree, openIdsForItem } from '../utils/annotationTree'
 import {
   buildGlobalGraph,
@@ -346,6 +351,17 @@ const GROUP_MODES = [
   { id: 'week', label: 'Por semana' }
 ]
 const GROUP_MODE_KEY = 'pcl.annotations.group-mode'
+const WEEK_START_KEY = 'pcl.annotations.week-starts-on'
+/** `Date#getDay()` order, Monday first. Only the notes week groups read this. */
+const WEEK_STARTS = [
+  { id: 1, short: 'Lun', long: 'Lunes' },
+  { id: 2, short: 'Mar', long: 'Martes' },
+  { id: 3, short: 'Mié', long: 'Miércoles' },
+  { id: 4, short: 'Jue', long: 'Jueves' },
+  { id: 5, short: 'Vie', long: 'Viernes' },
+  { id: 6, short: 'Sáb', long: 'Sábado' },
+  { id: 0, short: 'Dom', long: 'Domingo' }
+]
 
 const GRAPH_SETTINGS_KEY = 'pcl.graph.node-visibility'
 // v2: the default got narrower; older stored widths were often oversized.
@@ -387,6 +403,14 @@ function readStoredGroupMode() {
     // Grouping is only a list preference.
   }
   return 'target'
+}
+
+function readStoredWeekStart() {
+  try {
+    return weekStartsOnOf(localStorage.getItem(WEEK_START_KEY))
+  } catch {
+    return weekStartsOnOf(null)
+  }
 }
 
 function readStoredListWidth() {
@@ -561,6 +585,7 @@ function AnnotationsWorkspace({
   const [dirty, setDirty] = useState(false)
   const [saveStatus, setSaveStatus] = useState('idle')
   const [groupMode, setGroupMode] = useState(readStoredGroupMode)
+  const [weekStartsOn, setWeekStartsOn] = useState(readStoredWeekStart)
   const [collapsedIds, setCollapsedIds] = useState(() => new Set())
   const [graphPrefs] = useState(readGraphSettings)
   const [graphDepth, setGraphDepth] = useState(graphPrefs.depth)
@@ -683,6 +708,14 @@ function AnnotationsWorkspace({
       // Grouping is only a list preference.
     }
   }, [groupMode])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(WEEK_START_KEY, String(weekStartsOn))
+    } catch {
+      // Week start is only a notes-list preference.
+    }
+  }, [weekStartsOn])
 
   useEffect(() => {
     if (!graphQuery.trim()) return undefined
@@ -1023,7 +1056,7 @@ function AnnotationsWorkspace({
         corpus: libraryFindings
       })
     }
-    if (groupMode === 'week') return groupAnnotationsByWeek(filtered)
+    if (groupMode === 'week') return groupAnnotationsByWeek(filtered, { weekStartsOn })
     return groupAnnotationsByTarget(filtered, {
       preferPath: preferGroupPath,
       preferProjectId: preferGroupProjectId,
@@ -1032,6 +1065,7 @@ function AnnotationsWorkspace({
   }, [
     filtered,
     groupMode,
+    weekStartsOn,
     topics,
     libraryFindings,
     preferGroupPath,
@@ -1838,8 +1872,11 @@ function AnnotationsWorkspace({
                 <div className="flex flex-wrap items-center gap-1">
                   <button
                     type="button"
-                    className={cn(outlineChip, (outlineTool === 'group' || groupMode !== 'target') && outlineChipOn)}
-                    aria-haspopup="menu"
+                    className={cn(
+                      outlineChip,
+                      (outlineTool === 'group' || groupMode !== 'target') && outlineChipOn
+                    )}
+                    aria-haspopup="dialog"
                     aria-expanded={outlineTool === 'group'}
                     title="Cómo agrupar la lista"
                     onClick={() =>
@@ -1901,26 +1938,60 @@ function AnnotationsWorkspace({
                       <div
                         className={cn(
                           popoverScroll,
-                          'top-[calc(100%+4px)] right-2.5 left-2.5 z-[8] w-auto min-w-0 [&_button]:max-w-full [&_button]:min-w-0 [&_span]:block [&_span]:max-w-full [&_span]:truncate'
+                          'top-[calc(100%+4px)] right-2.5 left-2.5 z-[8] w-auto min-w-0'
                         )}
-                        role="menu"
+                        role="dialog"
                         aria-label="Agrupar"
                       >
-                        {GROUP_MODES.map((mode) => (
-                          <button
-                            key={mode.id}
-                            type="button"
-                            className={menuItem}
-                            role="menuitemradio"
-                            aria-checked={groupMode === mode.id}
-                            onClick={() => {
-                              setGroupMode(mode.id)
-                              setOutlineTool(null)
-                            }}
-                          >
-                            <span>{mode.label}</span>
-                          </button>
-                        ))}
+                        <div role="menu" aria-label="Cómo agrupar">
+                          {GROUP_MODES.map((mode) => (
+                            <button
+                              key={mode.id}
+                              type="button"
+                              className={cn(
+                                menuItem,
+                                '[&_span]:block [&_span]:max-w-full [&_span]:truncate'
+                              )}
+                              role="menuitemradio"
+                              aria-checked={groupMode === mode.id}
+                              onClick={() => {
+                                setGroupMode(mode.id)
+                                setOutlineTool(null)
+                              }}
+                            >
+                              <span>{mode.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                        <hr className={menuDivider} />
+                        <div
+                          className="px-2.5 pt-1 pb-2"
+                          role="group"
+                          aria-label="Inicio de la semana en Por semana"
+                        >
+                          <p className="m-0 mb-1.5 text-xs font-medium text-ink-soft">
+                            La semana empieza
+                          </p>
+                          <div className="flex flex-wrap gap-1">
+                            {WEEK_STARTS.map((day) => (
+                              <button
+                                key={day.id}
+                                type="button"
+                                className={cn(
+                                  'h-7 min-w-7 cursor-pointer rounded-full border px-1.5 text-xs font-medium',
+                                  weekStartsOn === day.id
+                                    ? 'border-coral/35 bg-coral-soft text-coral-deep'
+                                    : 'border-ink/10 bg-surface text-ink-soft hover:text-ink'
+                                )}
+                                aria-pressed={weekStartsOn === day.id}
+                                title={day.long}
+                                onClick={() => setWeekStartsOn(day.id)}
+                              >
+                                {day.short}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
                       </div>
                     ) : null}
                       {outlineTool === 'course' && courseFilter ? (

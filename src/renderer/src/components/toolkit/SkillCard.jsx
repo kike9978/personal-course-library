@@ -110,7 +110,7 @@ function SkillCard({
             />
             <div className="tk-card__type">
               {skillTypeLabel(skill.type)}
-              {programName ? ` · ${programName}` : ''}
+              {skill.anchor || programName ? ` · ${skill.anchor || programName}` : ''}
             </div>
             <div className="tk-card__text">
               <EffectText text={skill.summary} fallback="Sin efecto escrito todavía." />

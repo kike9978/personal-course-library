@@ -118,7 +118,15 @@ function SkillInspector({
               fallback="Esta habilidad aún no tiene efecto escrito."
             />
           </p>
-          <p className="tk-inspect__program">{programName}</p>
+          <p className="tk-inspect__program">
+            {skill.scope === 'topic'
+              ? `Fundamentos · ${programName} · sirve en cualquier programa${
+                  skill.origin ? ` (sale de ${skill.origin})` : ''
+                }`
+              : skill.anchor
+                ? `${programName} · ${skill.anchor}`
+                : programName}
+          </p>
         </div>
 
         <aside className="tk-inspect__side">

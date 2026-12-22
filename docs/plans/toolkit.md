@@ -141,6 +141,30 @@ New pure module `src/shared/toolkitBrief.js` with tests, built like `collectionB
 
 ---
 
+### Program or general: anchors, proof and Fundamentos by topic
+
+**Problem.** A binder gathers every note from every course tagged with the program. A course tagged TVPaint also teaches timing and spacing, so the chat was labeling general animation knowledge as TVPaint skills (false positives). Notes are also terse: they say "repeater", not "After Effects Repeater". A check that demands the program name would reject good cards (false negatives).
+
+**Brief.**
+
+- Every card has an **`anchor`**: the program feature, tool, panel or command it relies on, named as the program names it ("Repeater", "Light Table"). If the chat is not sure the feature exists in that program, it checks the official docs, or searches the web if it can. Our app still never calls a model.
+- When a skill works the same in any program (timing, spacing, color theory), **`anchor` is null** and the card gets a **`topic`**: a short craft topic in the notes' language ("Animación", "Composición"). The brief lists existing topics so the chat reuses them.
+- The brief says outright: notes are terse and rarely name the program; a feature name alone ("repeater") is enough. A missing program name is never a reason to mark a card general.
+
+**Proof check (the app, not the chat).** For each program card, the parser looks for proof in the text of the cited sources. Any one of these is enough:
+
+- the anchor, ignoring case, accents and plurals, with each word matching the start of a word in the text ("Shape Layer Controller" matches "shape layers as controllers");
+- one of the card's glossary terms;
+- the program's name.
+
+A card without proof is **flagged, never blocked**: it stays checked in the review with "Sin confirmar en tus notas". Nothing is dropped silently.
+
+**Fundamentos by topic.** General cards (`scope: 'topic'`) leave the program binder and live in a **Fundamentos** binder per topic (Animación, Color…), shown as a third group after Programas and Medios. A topic binder holds the topic's skills, and its material is what those skills cite; `origin` remembers the program they came from. In the review, any row can move between its program and a topic with one click ("Es general" / "Es de TVPaint"), with a topic field that suggests the existing topics.
+
+**Data.** A skill gains `scope` (`'program'` or `'topic'`), `anchor` (string, empty when general) and `origin` (the program name for topic skills). For topic skills, `program` holds the topic name. Duplicates and dismissals are keyed by the skill's home: `blender` for a program, `topic:animacion` for a topic.
+
+**Card.** The type line shows the anchor: "Técnica · Repeater". The inspector shows "Funciona en cualquier programa" for topic cards, plus the program they came from.
+
 ## 5. The page
 
 New view `src/renderer/src/components/ToolkitView.jsx`, with `toolkit` added to `NAV_ITEMS` (label "Herramientas", lucide `Swords` or `Backpack` icon).

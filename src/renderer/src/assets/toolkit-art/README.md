@@ -7,15 +7,15 @@ needs and checks off the delivered ones.
 
 Drop files into the folders below and rebuild. `.webp` is preferred; `.png` also works.
 
-| Folder | File name | Size | Used for |
-|--------|-----------|------|----------|
-| `programs/` | `<key>.webp` | 1200×800 (3:2) | Binder cover for a program or medium |
-| `types/` | `<type>.webp` | 800×600 (4:3) | Card art for every skill of that type |
-| `cards/` | `<key>-<type>.webp` | 800×600 (4:3) | Optional: one program + type combo; wins over `types/` |
-| `ui/` | `booster.webp` | 600×850 | Booster pack (Phase 2) |
-| `ui/` | `binder-sealed.webp` | 1200×800 | Sealed binder overlay (Phase 2) |
-| `ui/` | `card-back.webp` | 630×880 (63:88) | Back of every skill card |
-| `backs/` | `<key>.webp` | 630×880 (63:88) | Optional: card back for one program; wins over `ui/card-back` |
+| Folder      | File name            | Size            | Used for                                                                        |
+| ----------- | -------------------- | --------------- | ------------------------------------------------------------------------------- |
+| `programs/` | `<key>.webp`         | 1200×800 (3:2)  | Binder cover for a program, medium or Fundamentos topic (`animacion`, `color`…) |
+| `types/`    | `<type>.webp`        | 800×600 (4:3)   | Card art for every skill of that type                                           |
+| `cards/`    | `<key>-<type>.webp`  | 800×600 (4:3)   | Optional: one program + type combo; wins over `types/`                          |
+| `ui/`       | `booster.webp`       | 600×850         | Booster pack (Phase 2)                                                          |
+| `ui/`       | `binder-sealed.webp` | 1200×800        | Sealed binder overlay (Phase 2)                                                 |
+| `ui/`       | `card-back.webp`     | 630×880 (63:88) | Back of every skill card                                                        |
+| `backs/`    | `<key>.webp`         | 630×880 (63:88) | Optional: card back for one program; wins over `ui/card-back`                   |
 
 **`<key>`** is the program name in lowercase with spaces and punctuation removed:
 `Blender` → `blender`, `After Effects` → `aftereffects`, `DaVinci Resolve` → `davinciresolve`,

@@ -123,11 +123,20 @@ export function groupAnnotationsByTarget(annotations, opts = {}) {
   return groups
 }
 
-function startOfWeek(value) {
+/** JS `Date#getDay()`: 0 Sunday … 6 Saturday. Notes weeks default to Monday. */
+export const DEFAULT_WEEK_START = 1
+
+export function weekStartsOnOf(value) {
+  if (value == null || value === '') return DEFAULT_WEEK_START
+  const day = Number(value)
+  return Number.isInteger(day) && day >= 0 && day <= 6 ? day : DEFAULT_WEEK_START
+}
+
+function startOfWeek(value, weekStartsOn = DEFAULT_WEEK_START) {
   const date = new Date(value)
   date.setHours(0, 0, 0, 0)
-  const day = date.getDay()
-  date.setDate(date.getDate() + (day === 0 ? -6 : 1 - day))
+  const start = weekStartsOnOf(weekStartsOn)
+  date.setDate(date.getDate() - ((date.getDay() - start + 7) % 7))
   return date
 }
 
@@ -155,8 +164,8 @@ function weekRangeTitle(start) {
   return `${start.getDate()} ${shortMonth(start)} ${start.getFullYear()} – ${end.getDate()} ${shortMonth(end)} ${end.getFullYear()}`
 }
 
-function weekTitle(start, now) {
-  const current = startOfWeek(now)
+function weekTitle(start, now, weekStartsOn) {
+  const current = startOfWeek(now, weekStartsOn)
   const previous = new Date(current)
   previous.setDate(previous.getDate() - 7)
   if (start.getTime() === current.getTime()) return 'Esta semana'
@@ -165,26 +174,28 @@ function weekTitle(start, now) {
 }
 
 /**
- * Group annotations by the calendar week they were created (Monday start).
+ * Group annotations by the calendar week they were created.
+ * `weekStartsOn` is `Date#getDay()` (0 Sunday … 6 Saturday) and defaults to Monday.
  * Newest week first. Notes without a date sit in Sin fecha.
  *
  * @param {Array} annotations
- * @param {{ now?: number }} [opts]
+ * @param {{ now?: number, weekStartsOn?: number }} [opts]
  * @returns {{ key: string, title: string, start: number|null, items: Array }[]}
  */
 export function groupAnnotationsByWeek(annotations, opts = {}) {
   const now = opts.now ?? Date.now()
+  const weekStartsOn = weekStartsOnOf(opts.weekStartsOn)
   const byKey = new Map()
 
   for (const item of annotations || []) {
     const created = Number(item?.createdAt)
     const known = Number.isFinite(created) && created > 0
-    const start = known ? startOfWeek(created) : null
+    const start = known ? startOfWeek(created, weekStartsOn) : null
     const key = start ? `week:${weekKey(start)}` : 'week:__none__'
     if (!byKey.has(key)) {
       byKey.set(key, {
         key,
-        title: start ? weekTitle(start, now) : 'Sin fecha',
+        title: start ? weekTitle(start, now, weekStartsOn) : 'Sin fecha',
         start: start ? start.getTime() : null,
         items: []
       })

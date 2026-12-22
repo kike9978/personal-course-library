@@ -48,13 +48,14 @@ import './toolkit.css'
 const DEAL_LIMIT = 12
 const MATERIAL_SHOWN = 80
 
-function BinderGrid({ title, buckets, onOpen }) {
+function BinderGrid({ title, hint, buckets, onOpen }) {
   if (!buckets.length) return null
   return (
     <section className="flex flex-col gap-3">
-      <div className="flex items-baseline gap-2">
+      <div className="flex flex-wrap items-baseline gap-x-2">
         <h2 className="m-0 font-display text-lg font-bold tracking-tight text-ink">{title}</h2>
         <span className="text-xs text-ink-faint">{buckets.length}</span>
+        {hint ? <span className="text-xs text-ink-soft">· {hint}</span> : null}
       </div>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-x-6 gap-y-7">
         {buckets.map((bucket, i) => (
@@ -297,7 +298,9 @@ function OpenBinder({
 
   // Notes and flashcards in one list: once there are skills, only what none of them uses yet,
   // which is what the next "Más habilidades" can still turn into new skills.
-  const unusedOnly = bucket.skills.length > 0 && !includeUsed
+  const topic = bucket.kind === 'topic'
+  // A topic's material is what its skills cite, so "unused" would always be empty there.
+  const unusedOnly = !topic && bucket.skills.length > 0 && !includeUsed
   const material = useMemo(
     () =>
       [
@@ -356,7 +359,9 @@ function OpenBinder({
               ? 'Medio'
               : bucket.kind === 'program'
                 ? 'Programa'
-                : 'Notas sueltas'}
+                : topic
+                  ? 'Fundamentos'
+                  : 'Notas sueltas'}
           </p>
           <h2 className="m-0 font-display text-3xl font-bold tracking-tight text-ink">
             {bucket.name}
@@ -372,7 +377,14 @@ function OpenBinder({
               .filter(Boolean)
               .join(' · ')}
           </p>
-          <CourseStrip bucket={bucket} />
+          {topic ? (
+            <p className="m-0 text-sm text-ink-soft">
+              Sirve en cualquier programa
+              {bucket.origins?.length ? ` · sale de ${bucket.origins.join(', ')}` : ''}
+            </p>
+          ) : (
+            <CourseStrip bucket={bucket} />
+          )}
         </div>
       </header>
 
@@ -380,7 +392,7 @@ function OpenBinder({
         <SealedCta bucket={bucket} onGenerate={onGenerate} />
       ) : null}
 
-      {program && skills.length ? (
+      {(program || topic) && skills.length ? (
         <section className="flex flex-col gap-3">
           <h3 className="m-0 text-sm font-semibold text-ink">
             Habilidades <span className="font-normal text-ink-faint">{skills.length}</span>
@@ -419,7 +431,7 @@ function OpenBinder({
               {unusedOnly ? 'Material sin usar' : 'Material'}{' '}
               <span className="font-normal text-ink-faint">{material.length}</span>
             </h3>
-            {bucket.skills.length ? (
+            {!topic && bucket.skills.length ? (
               <button
                 type="button"
                 className={cn(btnGhost, btnCompact)}
@@ -537,7 +549,11 @@ function ToolkitView({ courses, onNavigate, onOpenLesson, onOpenNote }) {
       }),
     [courses, data]
   )
-  const allBuckets = useMemo(() => [...buckets.programs, ...buckets.media], [buckets])
+  // Programs, media and Fundamentos topics: every binder a skill can live in.
+  const allBuckets = useMemo(
+    () => [...buckets.programs, ...buckets.media, ...buckets.topics],
+    [buckets]
+  )
 
   const unassigned = useMemo(
     () =>
@@ -619,7 +635,7 @@ function ToolkitView({ courses, onNavigate, onOpenLesson, onOpenNote }) {
   const totalNotes = data.notes.length
   const totalCards = data.decks.reduce((sum, deck) => sum + (deck.cards?.length || 0), 0)
   const empty = !buckets.programs.length && !buckets.media.length
-  const canGenerate = allBuckets.some((bucket) => bucket.active)
+  const canGenerate = [...buckets.programs, ...buckets.media].some((bucket) => bucket.active)
 
   return (
     <div className={pageShell}>
@@ -714,6 +730,12 @@ function ToolkitView({ courses, onNavigate, onOpenLesson, onOpenNote }) {
                 onOpen={(b) => setOpenId(b.id)}
               />
               <BinderGrid title="Medios" buckets={buckets.media} onOpen={(b) => setOpenId(b.id)} />
+              <BinderGrid
+                title="Fundamentos"
+                hint="Lo que sirve en cualquier programa, agrupado por tema"
+                buckets={buckets.topics}
+                onOpen={(b) => setOpenId(b.id)}
+              />
 
               {unassigned ? (
                 <button

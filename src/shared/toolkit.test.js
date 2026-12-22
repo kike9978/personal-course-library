@@ -13,6 +13,7 @@ import {
   evidenceIndex,
   normalizeSkillType,
   pickArt,
+  skillHome,
   skillLevel
 } from './toolkit.js'
 
@@ -216,5 +217,40 @@ describe('effect text', () => {
   it('finds a program card back before the shared one', () => {
     assert.deepEqual(cardBackPaths('blender').slice(0, 1), ['backs/blender.webp'])
     assert.equal(cardBackPaths('').includes('ui/card-back.webp'), true)
+  })
+})
+
+describe('Fundamentos by topic', () => {
+  it('puts general skills in a binder per topic, not in their program', () => {
+    const skills = [
+      { id: 'a', name: 'Bevel', program: 'Blender', evidence: [{ kind: 'note', id: 'n1' }] },
+      {
+        id: 'b',
+        name: 'Good Timing',
+        program: 'Animación',
+        scope: 'topic',
+        origin: 'Blender',
+        evidence: [
+          { kind: 'note', id: 'n2' },
+          { kind: 'card', id: 'c1' }
+        ]
+      }
+    ]
+    const result = buildToolkitBuckets({ courses, notes, decks, cierres: [], skills })
+    const blender = result.programs.find((b) => b.key === 'blender')
+    assert.deepEqual(
+      blender.skills.map((s) => s.id),
+      ['a']
+    )
+    assert.equal(result.topics.length, 1)
+    const topic = result.topics[0]
+    assert.equal(topic.kind, 'topic')
+    assert.equal(topic.name, 'Animación')
+    assert.deepEqual(topic.origins, ['Blender'])
+    assert.equal(topic.noteCount, 1)
+    assert.equal(topic.cardCount, 1)
+    assert.equal(result.totals.skills, 2)
+    assert.equal(skillHome(skills[1]), 'topic:animacion')
+    assert.equal(skillHome(skills[0]), 'blender')
   })
 })

@@ -100,6 +100,32 @@ export function levelInfo(id) {
   return LEVELS.find((level) => level.id === id) || LEVELS[0]
 }
 
+/**
+ * Where a skill lives. Program skills live in their program's binder ("blender"); general skills
+ * (scope "topic") live in a Fundamentos binder per topic ("topic:animacion").
+ */
+export function skillHome(skill) {
+  if (skill?.scope === 'topic') {
+    const key = skillTopicKey(skill.program)
+    return key ? `topic:${key}` : ''
+  }
+  return programKey(skill?.program)
+}
+
+/** Key for a Fundamentos topic: like programKey, and accents do not matter ("Animación"). */
+export function skillTopicKey(name) {
+  return programKey(
+    String(name || '')
+      .normalize('NFD')
+      .replace(/\p{M}+/gu, '')
+  )
+}
+
+/** The program a skill came from: its own program, or `origin` for a general skill. */
+export function skillOriginKey(skill) {
+  return programKey(skill?.scope === 'topic' ? skill?.origin : skill?.program)
+}
+
 export function courseKey(coursePath) {
   return cierreCourseKey(coursePath)
 }
@@ -275,7 +301,7 @@ export function buildToolkitBuckets({
       bucket.courseKeys.has(courseKey(cierre?.coursePath))
     )
     const bucketSkills = skills
-      .filter((skill) => programKey(skill?.program) === bucket.key)
+      .filter((skill) => skill?.scope !== 'topic' && programKey(skill?.program) === bucket.key)
       .map((skill) => ({ ...skill, level: skillLevel(skill, index) }))
     const rarityMix = { comun: 0, rara: 0, epica: 0 }
     for (const skill of bucketSkills) {
@@ -300,6 +326,55 @@ export function buildToolkitBuckets({
     })
   }
 
+  // Fundamentos: one binder per topic, made of the general skills and what they cite.
+  const topicGroups = new Map()
+  for (const skill of skills) {
+    if (skill?.scope !== 'topic') continue
+    const key = skillTopicKey(skill.program)
+    if (!key) continue
+    if (!topicGroups.has(key)) topicGroups.set(key, { names: new Map(), skills: [] })
+    const group = topicGroups.get(key)
+    addName(group.names, String(skill.program).trim())
+    group.skills.push(skill)
+  }
+  const topics = []
+  for (const [key, group] of topicGroups) {
+    const topicSkills = group.skills.map((skill) => ({ ...skill, level: skillLevel(skill, index) }))
+    const cited = new Map()
+    for (const skill of group.skills) {
+      for (const ref of liveEvidence(skill, index)) cited.set(`${ref.kind}:${ref.id}`, ref)
+    }
+    const pick = (kind) => [...cited.values()].filter((ref) => ref.kind === kind).map((r) => r.item)
+    const topicNotes = pick('note')
+    const topicCards = pick('card')
+    const topicCierres = pick('cierre')
+    const rarityMix = { comun: 0, rara: 0, epica: 0 }
+    for (const skill of topicSkills) {
+      if (skill.level) rarityMix[levelInfo(skill.level).rarity] += 1
+    }
+    const origins = new Map()
+    for (const skill of group.skills) if (skill.origin) addName(origins, skill.origin)
+    topics.push({
+      id: `topic:${key}`,
+      key,
+      kind: 'topic',
+      name: topName(group.names),
+      origins: [...origins.keys()],
+      courses: [],
+      notes: topicNotes,
+      cards: topicCards,
+      cierres: topicCierres,
+      noteCount: topicNotes.length,
+      cardCount: topicCards.length,
+      knownCount: topicCards.filter((card) => card.known).length,
+      cierreCount: topicCierres.length,
+      skills: topicSkills,
+      rarityMix,
+      active: true
+    })
+  }
+  topics.sort((a, b) => b.skills.length - a.skills.length || a.name.localeCompare(b.name, 'es'))
+
   out.sort((a, b) => {
     if (a.active !== b.active) return a.active ? -1 : 1
     const weight = (x) => x.skills.length * 4 + x.noteCount + x.cardCount
@@ -310,11 +385,12 @@ export function buildToolkitBuckets({
   return {
     programs: out.filter((bucket) => bucket.kind === 'program'),
     media: out.filter((bucket) => bucket.kind === 'medium'),
+    topics,
     unassignedNotes,
     totals: {
-      buckets: out.length,
+      buckets: out.length + topics.length,
       active: out.filter((bucket) => bucket.active).length,
-      skills: out.reduce((sum, bucket) => sum + bucket.skills.length, 0)
+      skills: [...out, ...topics].reduce((sum, bucket) => sum + bucket.skills.length, 0)
     },
     index,
     coursesByKey
@@ -366,7 +442,11 @@ export function artSlots(buckets, available) {
     const done = Boolean(pickArt([path, path.replace(/\.webp$/, '.png')], available))
     slots.push({ group, path, label, ...size, done })
   }
-  for (const bucket of [...(buckets?.programs || []), ...(buckets?.media || [])]) {
+  for (const bucket of [
+    ...(buckets?.programs || []),
+    ...(buckets?.media || []),
+    ...(buckets?.topics || [])
+  ]) {
     add('programs', `programs/${bucket.key}.webp`, ART_SIZES.programs, bucket.name)
   }
   for (const type of SKILL_TYPES) {
